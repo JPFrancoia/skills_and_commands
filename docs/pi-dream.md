@@ -77,7 +77,7 @@ Transcripts use these rules:
 - A `[... N characters cut ...]` marker shows where text was cut.
 - User and assistant text stays complete.
 
-One extract worker runs for each session. The worker gets the transcript as its prompt. It can use memory list/read tools, finding tools, and source tools. These include `dream_finding_batch` and `dream_source_batch`. The source tools read only the job snapshot. They cannot read arbitrary files. The worker cannot edit memory.
+One extract worker runs for each session. The worker gets the transcript as its prompt when it fits within 120,000 UTF-8 bytes. For a larger transcript, the prompt lists source entry IDs and roles with short previews. It tells the worker to read omitted text with source tools. If the entry index cannot fit, the job stops for manual review. The source snapshot and completion hashes do not change. It can use memory list/read tools, finding tools, and source tools. These include `dream_finding_batch` and `dream_source_batch`. The source tools read only the job snapshot. They cannot read arbitrary files. The worker cannot edit memory.
 
 `dream_finding` records one finding. A finding has these fields:
 
@@ -281,7 +281,7 @@ A completed review can retry publication without another model run. An incomplet
 
 If an active runner, accepted session, or conflicting reservation exists, resume stops. It can resume an interrupted queued or running job after its process stops and its lock clears. Resume also stops for older jobs that edited the original candidate during consolidation. Review those candidates and logs manually. A stale lock blocks resume. Inspect its owner before you remove it. Resume does not change accepted memory automatically.
 
-After a worker exhausts its retries or reports a permanent error, no new session starts. Active workers finish first. Pi Dream stores the worker error in the job state. The error includes the path to `worker.error.log`. The UI notification shows this error when the latest job fails.
+After a worker exhausts its retries or reports a permanent error, no new session starts. Active workers finish first. Pi Dream stores the worker error in the job state. The error includes model stop reasons and failed compaction details when available. Compaction reduces the worker context. The error gives paths to `worker.error.log` and `worker.log`. The UI notification shows this error when the latest job fails.
 
 Detailed worker logs remain under the job's `workers/` directory. If a process crashes while it holds a lock, the lock remains. Lock attempts stop with a bounded timeout error. Before you remove a lock manually, make sure that no active process uses it.
 

@@ -59,6 +59,8 @@ const MEMORY_PURPOSE = [
   "Prefer rules, causes, and procedures to current state, such as version numbers, file lists, or commit status.",
 ];
 
+const EXTRACT_PROMPT_BYTES = 120_000;
+
 function extractPrompt(transcript) {
   return [
     "You extract durable findings from one Pi session transcript.",
@@ -85,6 +87,30 @@ function extractPrompt(transcript) {
     "",
     transcript,
   ].join("\n");
+}
+
+function boundedExtractPrompt(transcript, entries) {
+  const full = extractPrompt(transcript);
+  if (Buffer.byteLength(full) <= EXTRACT_PROMPT_BYTES) return full;
+  const notice = "[Omitted transcript text. This index contains previews only. Read omitted text and surrounding entries with dream_source_read or dream_source_batch before conclusions.]\n";
+  const headers = entries.map((entry) => `## entry ${entry.entryId} | ${entry.role}\n`);
+  const base = extractPrompt(notice + headers.map((header) => header + "\n").join(""));
+  if (Buffer.byteLength(base) > EXTRACT_PROMPT_BYTES || !entries.length) {
+    throw new Error("The transcript entry index exceeds the extraction input limit. Keep the source snapshot for manual review.");
+  }
+  const perEntry = Math.floor((EXTRACT_PROMPT_BYTES - Buffer.byteLength(base)) / entries.length);
+  const previews = entries.map((entry, index) => {
+    let preview = "";
+    let bytes = 0;
+    for (const character of entry.text) {
+      const size = Buffer.byteLength(character);
+      if (bytes + size > perEntry) break;
+      preview += character;
+      bytes += size;
+    }
+    return headers[index] + preview + "\n";
+  });
+  return extractPrompt(notice + previews.join(""));
 }
 
 // Findings about one memory file form one group. Other findings group by subject.
@@ -303,7 +329,7 @@ function workerFailure(errorLogPath, fallback) {
   if (detail.length > MAX_WORKER_ERROR_LENGTH) {
     detail = detail.slice(-MAX_WORKER_ERROR_LENGTH);
   }
-  return `${detail || fallback} Error log: ${errorLogPath}`;
+  return `${fallback}${detail ? ` ${detail}` : ""} Error log: ${errorLogPath} Worker log: ${join(dirname(errorLogPath), "worker.log")}`;
 }
 
 function successfulEnd(event) {
@@ -311,7 +337,7 @@ function successfulEnd(event) {
   const last = event.messages.findLast((message) => message.role === "assistant");
   return last?.stopReason === "stop"
     ? { ok: true, summary: (last.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n") }
-    : { ok: false, error: last?.errorMessage || "Worker did not finish with a successful model response." };
+    : { ok: false, error: `${last?.errorMessage || "Worker did not finish with a successful model response."} stopReason=${last?.stopReason ?? "unknown"} rawStopReason=${last?.rawStopReason ?? "unknown"}` };
 }
 
 function permanentFailure(message) {
@@ -349,6 +375,7 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
   return new Promise((resolve) => {
     let failure;
     let final;
+    let compactionError;
     let pending = "";
     let killTimer;
     const calls = new Map();
@@ -363,6 +390,7 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
       let event;
       try { event = JSON.parse(line); } catch { return; }
       if (event.type === "agent_start") final = undefined;
+      if (event.type === "compaction_end") compactionError = event.errorMessage || (event.aborted ? "Compaction aborted." : undefined);
       const end = successfulEnd(event);
       if (end) final = end;
       const update = event.assistantMessageEvent;
@@ -414,7 +442,9 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
       const error = failure || (code !== 0 ? `Worker exited with status ${code ?? signal ?? "unknown"}.`
         : calls.size ? "Worker left an incomplete tool call."
         : !final?.ok ? final?.error || "Worker did not produce a final model response." : undefined);
-      const message = error && workerFailure(errorLogPath, error);
+      const message = error && workerFailure(errorLogPath, error +
+        (final && !final.ok && error !== final.error ? ` ${final.error}` : "") +
+        (compactionError ? ` Compaction failed: ${compactionError}` : ""));
       resolve({ ok: !error, summary: final?.summary ?? "", error: message, retryable: !!error && !permanentFailure(message), logPath, errorLogPath });
     });
   });
@@ -571,7 +601,8 @@ async function extractSession(manifest, transcript, dir, options) {
     const attemptDir = mkdtempSync(join(dir, "attempt-"));
     result = await runWorkerProcess({ ...options, manifest, phase: "extract", label: `session=${transcript.sessionId}`,
       tools: EXTRACT_TOOLS, workerDir: attemptDir,
-      prompt: extractPrompt(readFileSync(transcript.path, "utf8")),
+      prompt: boundedExtractPrompt(readFileSync(transcript.path, "utf8"),
+        loadSources(join(manifest.jobDir, "sources.json"), manifest.sourcesHash).sessions.find((source) => source.sessionId === transcript.sessionId)?.entries ?? []),
       env: { PI_DREAM_SESSION_ID: transcript.sessionId, PI_DREAM_TRANSCRIPT: transcript.path,
         PI_DREAM_FINDINGS: join(attemptDir, "findings.jsonl") },
     });
@@ -888,7 +919,7 @@ async function mergeBranch(manifest, options) {
   throw new Error("master moved three times during merge. Run /dream-apply again.");
 }
 
-export const __test__ = { workerArgs, consolidatePrompt, extractPrompt, groupFindings, mergePrompt, rejectConflictMarkers, runPool, runWorkerProcess, validatePartialAttempt };
+export const __test__ = { workerArgs, consolidatePrompt, extractPrompt, boundedExtractPrompt, groupFindings, mergePrompt, rejectConflictMarkers, runPool, runWorkerProcess, validatePartialAttempt };
 
 export async function runJob(manifestPath, options = {}) {
   const manifest = readJson(manifestPath);

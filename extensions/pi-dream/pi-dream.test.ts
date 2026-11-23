@@ -1203,7 +1203,8 @@ try {
     .split("\n")
     .map(Number);
   assert.equal(inputSizes.length, 3);
-  assert.ok(Math.max(...inputSizes) > 256 * 1024);
+  assert.ok(Math.max(...inputSizes) >= 119_000);
+  assert.ok(Math.max(...inputSizes) <= 120_000);
   const runnerState = JSON.parse(
     readFileSync(join(runnerJob, "state.json"), "utf8"),
   );
