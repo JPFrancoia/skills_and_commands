@@ -123,7 +123,15 @@ The job state has a `phase` field while the job runs. Its value is `extract`, `c
 
 The runner sends each prompt through standard input. Standard input is the data stream that a process reads. This method avoids command-line size limits for long transcripts. Extract worker JSON output goes to `<job>/workers/<index>-<session-id>/attempt-*/worker.log`. Standard error is the error data stream from a process. Extract worker standard error goes to `<job>/workers/<index>-<session-id>/attempt-*/worker.error.log`. The consolidate worker uses `<job>/workers/consolidate/attempt-*/`. The runner reads output as separate JSON events. It keeps complete logs on disk, not in memory. This method prevents `spawnSync pi ENOBUFS`.
 
-Each worker process must produce a final successful model response. A successful process exit alone does not count as success. Each unfinished tool call has a 120-second inactivity limit. The runner resets this timer when argument output contains a non-whitespace character. Empty output and whitespace-only output do not reset it. The combined arguments for one call normally have a 16 KiB limit. The limit for `dream_finding_batch` is 64 KiB. The limit for `dream_memory_edit` and `dream_review` is 1 MiB. The runner stops a tool call that has more than 8 KiB of trailing whitespace. The runner sends `SIGTERM`, a stop request, when a worker exceeds a limit. If the worker does not stop within five seconds, the runner sends `SIGKILL` to force termination.
+Each worker process must produce a final successful model response. A successful process exit alone does not count as success. The runner uses the assistant `message_end` event as the final response. An event is one JSON record in worker output. The runner does not need to keep repeated conversation history from `agent_end` in memory when it has this response.
+
+For an oversized `agent_end` event, the runner compares a SHA-256 hash with the preceding `message_end` events. A hash is a value calculated from data. The runner calculates each hash from the complete JSON record. It accepts the event only when the hashes match.
+
+The JSON layout and event order must match exactly. A different layout or order fails safely, even if the records describe the same data. The 4 Mi-character limit counts JavaScript string characters, not bytes. Other oversized events still fail.
+
+The raw worker log remains complete on disk. Workers that emit only `agent_end` remain supported. A complete terminal event and process exit are both required for success.
+
+Each unfinished tool call has a 120-second inactivity limit. The runner resets this timer when argument output contains a non-whitespace character. Empty output and whitespace-only output do not reset it. The combined arguments for one call normally have a 16 KiB limit. The limit for `dream_finding_batch` is 64 KiB. The limit for `dream_memory_edit` and `dream_review` is 1 MiB. The runner stops a tool call that has more than 8 KiB of trailing whitespace. The runner sends `SIGTERM`, a stop request, when a worker exceeds a limit. If the worker does not stop within five seconds, the runner sends `SIGKILL` to force termination.
 
 Extract workers in one batch read the same candidate store. Each consolidation attempt edits a separate copy. Other batches use separate candidate stores. Memory tools use a lock. The lock allows one tool call at a time to check hashes or change files. A lock prevents simultaneous access to shared data. The tools cannot use Bash or access other files.
 
@@ -329,6 +337,12 @@ Review and commit changes to accepted memory before you use Dream apply. Uncommi
 
 ## Validation
 
+Run the runner tests with Node.js:
+
+```bash
+node --test extensions/pi-dream/runner.test.mjs
+```
+
 Run the review and recovery tests with Node.js:
 
 ```bash
@@ -349,7 +363,7 @@ export JITI_ALIAS="{\"@earendil-works/pi-coding-agent\":\"$host/dist/index.js\",
 NODE_PATH="$host/node_modules" node "$host/node_modules/jiti/lib/jiti-cli.mjs" extensions/pi-dream/pi-dream.test.ts
 ```
 
-The `review.test.mjs` suite tests review passages, source search records, source reads, outcomes, paging, continuation limits, closures, and completion checks. The `recovery.test.mjs` suite tests partial-review recovery, timeout records, legacy validation, corrupt-record rejection, baseline preservation, and publication retries. The `sources.test.mjs` suite tests source capture, redaction, evidence, search, reads, source reuse, and batch limits. Together, these suites contain 73 tests: 26 review, 13 source, and 34 recovery tests.
+The `review.test.mjs` suite tests review passages, source search records, source reads, outcomes, paging, continuation limits, closures, and completion checks. The `recovery.test.mjs` suite tests partial-review recovery, timeout records, legacy validation, corrupt-record rejection, baseline preservation, and publication retries. The `sources.test.mjs` suite tests source capture, redaction, evidence, search, reads, source reuse, and batch limits. Together, these suites contain 79 tests: 6 runner, 26 review, 13 source, and 34 recovery tests. The runner tests cover large terminal records, exact history matching, and incomplete or stale responses.
 
 The `pi-dream.test.ts` suite uses the installed Pi CLI and a local provider that returns fixed responses. Its combined-review workflow covers batch search, explicit closure of an unused search, reads, findings, outcomes, and finish. Together, the Node and extension tests cover source mutation, replacement, symbolic links, frozen reuse, output limits, pagination, and per-item errors. They also cover valid receipts, session isolation, finding IDs, and argument-size limits. They also cover closure validation, evidence rejection, reopening, comparison invalidation, paging, stall bounds, resume retention, and rejection of corrupt closures before worker startup. These tests do not measure live-model speed or quality. They make no paid model calls and do not change live memory. They do not install or reload the extension, run a live model, or rerun a live job.
 

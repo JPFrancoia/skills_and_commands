@@ -516,6 +516,16 @@ async function main(): Promise<void> {
 		return text;
 	} });
 	assert.deepEqual(statusColors, ["dim"]);
+	const lockStatuses = new Map([...compactStatuses, ["sundae-deploy-lock", "\x1b[33m🔒 Sundae deploy lock\x1b[0m"]]);
+	const lockColors: string[] = [];
+	const lockOutput = render(53, 100, lockStatuses, { ...theme, fg: (color, text) => {
+		if (text.includes("Sundae deploy lock")) lockColors.push(color);
+		return text;
+	} });
+	assert.match(lockOutput.join("\n"), /ponytail: ⚡ FULL\n +🔒 Sundae deploy lock/);
+	assert.deepEqual(lockColors, ["warning"]);
+	assert.equal((lockOutput.join("\n").match(/Sundae deploy lock/g) ?? []).length, 1);
+	assert.ok(render(20, 100, lockStatuses).every((line) => visibleWidth(line) <= 20));
 	const narrowStatuses = render(20, 100, compactStatuses);
 	assert.ok(narrowStatuses.every((line) => visibleWidth(line) <= 20));
 	assert.match(narrowStatuses.join("\n"), /FULL/);

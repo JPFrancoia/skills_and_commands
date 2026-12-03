@@ -1,0 +1,10 @@
+{
+  "name": "pi-sundae-deploy-status",
+  "private": true,
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./pi-sundae-deploy-status.ts"
+    ]
+  }
+}

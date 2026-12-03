@@ -12,6 +12,7 @@
 - [Clarity reviewer](clarity-reviewer.md) — read-only code reviews for concrete simplifications.
 - [Goldfish reviewer](goldfish-reviewer.md) — parallel reviews of a saved document, with context, tool, and delegation limits.
 - [MCP status indicator](pi-mcp-status.md) — footer count, local refresh, limitations, installation, and validation.
+- [Sundae deploy lock indicator](pi-sundae-deploy-status.md) — display, setup, and access limits.
 - [Local Pi resources](local-resources.md) — local extension packages, prompt files, agent scan paths, and extension tests.
 - [Pi session auto-rename](pi-session-auto-rename.md) — local installation, Beans identifier rule, and validation.
 - [Quota footer](../extensions/pi-quotas-usage-status/README.md) — provider quota status, virtual routing, and local installation.

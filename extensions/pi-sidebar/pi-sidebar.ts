@@ -931,6 +931,8 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 		if (text && (key !== "pi-quotas-usage" || quota)) lines.push(...row("", text));
 	}
 	lines.push(...extensionItems(theme, statuses, width));
+	const deployLock = sanitizePlainText(statuses.get("sundae-deploy-lock") ?? "");
+	if (deployLock) lines.push(...wrapTextWithAnsi(deployLock, width).map((line) => theme.fg("warning", line)));
 	return section(theme, "Conversation", lines, width);
 }
 
@@ -969,7 +971,7 @@ function todoItems(state: SidebarState, theme: Theme): { title: string; items: s
 
 function extensionItems(theme: Theme, statuses: ReadonlyMap<string, string>, width: number): string[] {
 	const text = [...statuses.entries()]
-		.filter(([key, text]) => key !== "mcp" && key !== "mcp-auth" && !QUOTA_STATUS_KEYS.has(key) && sanitizePlainText(text) !== "")
+		.filter(([key, text]) => key !== "mcp" && key !== "mcp-auth" && key !== "sundae-deploy-lock" && !QUOTA_STATUS_KEYS.has(key) && sanitizePlainText(text) !== "")
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([, text]) => sanitizePlainText(text))
 		.join(" · ");

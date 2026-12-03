@@ -56,6 +56,8 @@ For direct Codex selections, an available weekly account value controls the quot
 
 Extension status values appear in the dim theme color below the quota details. They share a row with ` · ` separators and wrap within the sidebar width. The sidebar sorts values by key but does not show internal-key labels. It removes embedded styles before applying the dim color. Short MCP and Ponytail statuses share one row. Native `mcp` and `mcp-auth` statuses remain excluded, and quota statuses keep their existing presentation.
 
+The optional [Sundae deploy lock indicator](pi-sundae-deploy-status.md) uses a separate warning row below these statuses.
+
 Agents and tasks appear below Conversation. Main agent always appears first in Agents, including before any child agent runs.
 
 With `REPOS` set, the Git section shows repository names, count badges, and draft/CI breakdowns. Otherwise, it shows repository names, branches, changed-file counts, and file details. Short terminals limit section content and can omit sections entirely.

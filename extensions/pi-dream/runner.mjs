@@ -332,12 +332,15 @@ function workerFailure(errorLogPath, fallback) {
   return `${fallback}${detail ? ` ${detail}` : ""} Error log: ${errorLogPath} Worker log: ${join(dirname(errorLogPath), "worker.log")}`;
 }
 
-function successfulEnd(event) {
-  if (event.type !== "agent_end" || !Array.isArray(event.messages)) return undefined;
-  const last = event.messages.findLast((message) => message.role === "assistant");
+function successfulMessage(last) {
   return last?.stopReason === "stop"
     ? { ok: true, summary: (last.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n") }
     : { ok: false, error: `${last?.errorMessage || "Worker did not finish with a successful model response."} stopReason=${last?.stopReason ?? "unknown"} rawStopReason=${last?.rawStopReason ?? "unknown"}` };
+}
+
+function successfulEnd(event) {
+  if (event.type !== "agent_end" || !Array.isArray(event.messages)) return undefined;
+  return successfulMessage(event.messages.findLast((message) => message.role === "assistant"));
 }
 
 function permanentFailure(message) {
@@ -375,8 +378,14 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
   return new Promise((resolve) => {
     let failure;
     let final;
+    let messageFinal;
+    let assistantInProgress = false;
+    let terminal = false;
     let compactionError;
     let pending = "";
+    let historyHash = createHash("sha256").update('{"type":"agent_end","messages":[');
+    let historyCount = 0;
+    let terminalHash;
     let killTimer;
     const calls = new Map();
     const stop = (error) => {
@@ -389,10 +398,39 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
     const consume = (line) => {
       let event;
       try { event = JSON.parse(line); } catch { return; }
-      if (event.type === "agent_start") final = undefined;
+      if (event.type === "agent_start") {
+        historyHash = createHash("sha256").update('{"type":"agent_end","messages":[');
+        historyCount = 0;
+      }
+      if (event.type === "message_end" && event.message !== undefined) {
+        historyHash.update(`${historyCount++ ? "," : ""}${JSON.stringify(event.message)}`);
+      }
+      if (event.type === "agent_start" || event.type === "auto_retry_start" ||
+          (event.type === "compaction_end" && event.willRetry) ||
+          (event.type === "message_start" && event.message?.role === "assistant")) {
+        final = undefined;
+        messageFinal = undefined;
+        assistantInProgress = event.type === "message_start";
+        terminal = false;
+      }
+      if ((event.type === "auto_retry_end" && event.success === false) ||
+          (event.type === "agent_settled" && event.aborted)) {
+        final = undefined;
+        messageFinal = undefined;
+        terminal = false;
+      }
       if (event.type === "compaction_end") compactionError = event.errorMessage || (event.aborted ? "Compaction aborted." : undefined);
+      if (event.type === "message_end" && event.message?.role === "assistant") {
+        messageFinal = successfulMessage(event.message);
+        assistantInProgress = false;
+        final = undefined;
+        terminal = false;
+      }
       const end = successfulEnd(event);
-      if (end) final = end;
+      if (end) {
+        final = assistantInProgress ? undefined : end;
+        terminal = !event.willRetry;
+      }
       const update = event.assistantMessageEvent;
       if (event.type !== "message_update" || !update) return;
       const key = update.contentIndex;
@@ -422,14 +460,38 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
       appendFileSync(logPath, chunk, "utf8");
       if (failure) return;
       pending += chunk;
-      let newline;
-      while ((newline = pending.indexOf("\n")) !== -1) {
-        const line = pending.slice(0, newline);
-        pending = pending.slice(newline + 1);
-        consume(line);
+      while (pending) {
+        const newline = pending.indexOf("\n");
+        const length = newline < 0 ? pending.length : newline;
+        if (!terminalHash && length > 4 * 1024 * 1024) {
+          if (messageFinal && !assistantInProgress && pending.startsWith('{"type":"agent_end","messages":[')) terminalHash = createHash("sha256");
+          else { stop("Worker event exceeds its size limit."); break; }
+        }
+        if (terminalHash) {
+          const end = newline < 0 && pending.endsWith("\r") ? length - 1 : length;
+          const part = pending.slice(0, end);
+          terminalHash.update(newline >= 0 && part.endsWith("\r") ? part.slice(0, -1) : part);
+          pending = pending.slice(end);
+          if (newline < 0) break;
+          pending = pending.slice(1);
+          const digest = terminalHash.digest("hex");
+          const matches = (suffix) => historyHash.copy().update(suffix).digest("hex") === digest;
+          if (matches('],"willRetry":false}') || matches(']}')) {
+            final = messageFinal;
+            terminal = true;
+          } else if (matches('],"willRetry":true}')) {
+            final = undefined;
+            terminal = false;
+          } else stop("Worker terminal history does not match message events.");
+          terminalHash = undefined;
+        } else {
+          if (newline < 0) break;
+          const line = pending.slice(0, newline);
+          pending = pending.slice(newline + 1);
+          consume(line);
+        }
         if (failure) break;
       }
-      if (pending.length > 4 * 1024 * 1024) stop("Worker event exceeds its size limit.");
     });
     child.stderr.on("data", (chunk) => appendFileSync(errorLogPath, chunk));
     child.on("error", (error) => stop(error.message));
@@ -437,11 +499,10 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
       clearTimeout(timer);
       clearTimeout(killTimer);
       for (const call of calls.values()) clearTimeout(call.timer);
-      if (pending && !failure) consume(pending);
-      for (const call of calls.values()) clearTimeout(call.timer);
       const error = failure || (code !== 0 ? `Worker exited with status ${code ?? signal ?? "unknown"}.`
         : calls.size ? "Worker left an incomplete tool call."
-        : !final?.ok ? final?.error || "Worker did not produce a final model response." : undefined);
+        : pending || terminalHash ? "Worker left an incomplete event."
+        : !terminal || !final?.ok ? final?.error || "Worker did not produce a final model response." : undefined);
       const message = error && workerFailure(errorLogPath, error +
         (final && !final.ok && error !== final.error ? ` ${final.error}` : "") +
         (compactionError ? ` Compaction failed: ${compactionError}` : ""));
