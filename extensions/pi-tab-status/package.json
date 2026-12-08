@@ -1,0 +1,10 @@
+{
+  "name": "pi-tab-status",
+  "private": true,
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./pi-tab-status.ts"
+    ]
+  }
+}
