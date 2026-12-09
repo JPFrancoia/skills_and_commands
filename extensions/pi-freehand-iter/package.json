@@ -1,0 +1,10 @@
+{
+  "name": "pi-freehand-iter",
+  "private": true,
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./pi-freehand-iter.ts"
+    ]
+  }
+}
