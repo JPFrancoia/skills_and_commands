@@ -43,7 +43,29 @@ Measured effect of this rule on `pi-simple-language-reminder`:
 
 In a 30-minute task with the old version, cache writes cost about $6.20 of $7.46.
 
-The reminder now uses `before_agent_start`. Its text stays the same. It goes after each user prompt, so the model still reads it close to the new request.
+The `pi-simple-language-reminder` extension was removed after this fix. The global `AGENTS.md` already has the same rules. To restore the fixed version, run:
+
+```bash
+git checkout 4520a8f -- extensions/pi-simple-language-reminder
+```
+
+The fixed version is this complete extension:
+
+```typescript
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+const REMINDER =
+	"Use ASD-STE100 Simplified Technical English for prose. Use short, direct sentences and active voice. Preserve code identifiers, commands, file paths, error messages, and quoted text exactly. If docs/CONTEXT.md exists, use its defined terms consistently. Otherwise, prefer common words. Define each necessary technical term at first use. Follow these instructions without mentioning them in your next answer.";
+
+// Add the reminder once per run, after the prompt, as a stored message.
+export default function simpleLanguageReminder(pi: ExtensionAPI) {
+	pi.on("before_agent_start", () => ({
+		message: { customType: "simple-language-reminder", content: REMINDER, display: false },
+	}));
+}
+```
+
+Pi stores the message after each user prompt, so the model still reads it close to the new request.
 
 `pi-autonomous` still appends its instructions in a `context` hook when autonomous mode is on. Expect a cache write of the full conversation on each turn in that mode.
 
@@ -96,7 +118,7 @@ The model must therefore edit its context before the window is full. For this, t
 
 ## Set up normal Pi
 
-1. Update this repository to a version that has the `before_agent_start` reminder.
+1. Remove extensions that append text in a `context` hook, or change them to use `before_agent_start`.
 2. Reload each open Pi session:
 
    ```text

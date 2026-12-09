@@ -9,7 +9,6 @@ extensions=(
 	git:github.com/nicobailon/pi-subagents
 	git:github.com/DietrichGebert/ponytail
 	"$repo_extensions/pi-dream"
-	"$repo_extensions/pi-simple-language-reminder"
 	"$repo_extensions/pi-work-summary"
 	# Add the extension of your model provider here if Pi does not include it.
 )
