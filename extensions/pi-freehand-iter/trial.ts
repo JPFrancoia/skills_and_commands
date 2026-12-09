@@ -249,6 +249,8 @@ export default function (pi: ExtensionAPI) {
 		const support: Record<string, string> = {};
 		const preamble = [head.content, head.sections?.preamble].filter((text) => typeof text === "string" && text.length).join("\n\n");
 		if (preamble) support.preamble = preamble;
+		// Like native freehand's <environment> block: saves a tool call to learn the date.
+		support.environment = `date: ${new Date().toISOString().slice(0, 10)}\nos: ${process.platform} (${process.arch})\nshell: bash`;
 		for (const [name, text] of Object.entries(head.sections ?? {})) {
 			if (typeof text === "string" && !["preamble", "editable-context", "freehand-trial"].includes(name)) support[name] = text;
 		}
@@ -281,6 +283,8 @@ export default function (pi: ExtensionAPI) {
 		const meter = meterLine({ ...ctx, getContextUsage: () => ({ tokens, contextWindow, percent: contextWindow ? tokens / contextWindow * 100 : 0 }) }, turn, startedAt, notes)
 			.replace("| context ", "| estimated context ");
 		notes = [];
+		// A meter after the final answer hides that answer from print mode, and the model cannot act on it.
+		if (!event.toolResults?.length) return;
 		return { entries: [...event.entries, { type: "custom_message", customType: "freehand-meter", content: meter, display: false }] };
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
