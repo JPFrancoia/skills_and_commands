@@ -123,6 +123,7 @@ export default function (pi: ExtensionAPI) {
 	let dirty = false;
 	let notes: string[] = [];
 	let turn = 0;
+	let warned = false;
 	let startedAt = Date.now();
 	const path = (ctx: ExtensionContext) => {
 		const id = ctx.sessionManager.getSessionId();
@@ -299,7 +300,12 @@ export default function (pi: ExtensionAPI) {
 		const contextWindow = ctx.model?.contextWindow ?? 0;
 		const meter = meterLine({ ...ctx, getContextUsage: () => ({ tokens, contextWindow, percent: contextWindow ? tokens / contextWindow * 100 : 0 }) }, turn, startedAt, notes)
 			.replace("| context ", real ? "| context " : "| estimated context ");
-		const warning = contextWindow && tokens > contextWindow * 0.7
+		// Warn once when the context passes 70%, then on every turn above 85%: repeated nudges caused shallow edits.
+		const share = contextWindow ? tokens / contextWindow : 0;
+		if (share < 0.7) warned = false;
+		const warn = share >= 0.85 || (share >= 0.7 && !warned);
+		if (warn) warned = true;
+		const warning = warn
 			? ` | context is ${Math.round(tokens / contextWindow * 100)}% of the window. Requests fail when it is full, so edit ${path(ctx)} now. Each edit makes the next request write the whole context to the cache again, so edit rarely and deeply: keep only what you still need and bring the context under ${Math.round(contextWindow * 0.4 / 1000)}k tokens.`
 			: "";
 		notes = [];
