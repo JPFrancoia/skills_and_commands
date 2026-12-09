@@ -20,6 +20,7 @@ type State = {
 	support: Record<string, string>;
 };
 const STATE = "freehand-transcript-v1";
+const BASH_TIMEOUT_S = 120;
 const clone = <T>(value: T): T => structuredClone(value);
 const encode = (value: { system: string; items: Message[] }) => JSON.stringify({ system: value.system, items: value.items }, null, 1);
 const object = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -102,6 +103,7 @@ function prompt(path: string, sessionFile: string | undefined): string {
 		"Automatic compaction is disabled in this trial. Use this file to manage context. Invalid edits keep the previous context. A provider input rejection restores the last accepted context without an automatic retry.",
 		sessionFile ? `The full session history is in ${sessionFile}.` : "",
 		"The meter reports estimated context size, usage, cost, and elapsed time. Image tokens depend on the provider.",
+		`A bash command without a timeout is killed after ${BASH_TIMEOUT_S} seconds. For a longer job, run it detached with nohup CMD > LOG 2>&1 & and read LOG later.`,
 		"When the task is done, reply without a tool call. Say what you produced and where.",
 	].filter(Boolean).join("\n");
 }
@@ -204,6 +206,10 @@ export default function (pi: ExtensionAPI) {
 		state!.cursor = branch.at(-1)?.id ?? null;
 	};
 
+	// Like native freehand: a forgotten timeout must not stall the run or expire the prompt cache.
+	pi.on("tool_call", (event) => {
+		if (event.toolName === "bash" && (event.input as any).timeout === undefined) (event.input as any).timeout = BASH_TIMEOUT_S;
+	});
 	pi.on("session_start", restore);
 	pi.on("session_tree", restore);
 	pi.on("session_compact", () => {
