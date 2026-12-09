@@ -300,7 +300,7 @@ export default function (pi: ExtensionAPI) {
 		const meter = meterLine({ ...ctx, getContextUsage: () => ({ tokens, contextWindow, percent: contextWindow ? tokens / contextWindow * 100 : 0 }) }, turn, startedAt, notes)
 			.replace("| context ", real ? "| context " : "| estimated context ");
 		const warning = contextWindow && tokens > contextWindow * 0.7
-			? ` | context is ${Math.round(tokens / contextWindow * 100)}% of the window. Requests fail when it is full, so edit ${path(ctx)} now to remove what you no longer need.`
+			? ` | context is ${Math.round(tokens / contextWindow * 100)}% of the window. Requests fail when it is full, so edit ${path(ctx)} now. Each edit makes the next request write the whole context to the cache again, so edit rarely and deeply: keep only what you still need and bring the context under ${Math.round(contextWindow * 0.4 / 1000)}k tokens.`
 			: "";
 		notes = [];
 		// A meter after the final answer hides that answer from print mode, and the model cannot act on it.
