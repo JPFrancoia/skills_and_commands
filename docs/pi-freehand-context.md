@@ -1,87 +1,75 @@
 # Pi Freehand context
 
-`extensions/pi-freehand-context/pi-freehand-context.ts` lets the model edit its own context, as the Freehand harness does. The context is the list of messages that Pi sends to the model.
+The `pi-freehand-context` package has two modes. The standalone package keeps its existing message editor. The `pi-freehand` launcher starts a separate trial editor.
 
-## Behavior
+## Standalone package
 
-Before each model request, the extension writes a context file:
+`extensions/pi-freehand-context/pi-freehand-context.ts` writes the current model context to a JSON file. A model can remove messages or replace their text and tool arguments. The extension records these changes as native Pi `context_edit` entries. It keeps the original session history.
 
-```text
-<temp dir>/pi-freehand-context/<session id>.json
+This editor cannot add or reorder messages. It uses normal Pi compaction. Compaction is Pi's process for replacing old conversation messages with a summary.
+
+The meter reports Pi's context estimate, reported usage, cost, elapsed time, applied edits, and file errors. Per-item token estimates use four characters per token.
+
+The standalone file contains `{items:[...]}`. Each item has `id`, `role`, `tokens`, and `text`. Assistant items can also have editable `calls` arguments. Deleting an assistant item removes its tool results. Deleting a tool result alone leaves a `[removed]` result. The editor preserves thinking blocks.
+
+Install only this mode with:
+
+```bash
+pi install "$PWD/extensions/pi-freehand-context"
 ```
 
-The file has one item for each message in the model context. Each item has these fields:
-
-- `id`: the session entry ID.
-- `role`: `user`, `assistant`, `toolResult`, or `custom`.
-- `tokens`: an estimate at four characters for each token.
-- `text`: the text of the message.
-- `calls`: the tool calls of an assistant item, with editable arguments.
-
-The model edits the file with its normal tools. After the tool calls of a turn finish, the extension compares the file with the version that it wrote. It adds one `context_edit` entry for each changed item. A `context_edit` entry is a Pi session entry that removes or replaces one message in the model context. The raw history stays in the session file.
-
-The extension applies these rules:
-
-- If the model deletes an item, Pi removes that message.
-- If the model changes the text or tool call arguments, Pi replaces only that content.
-- If the model deletes an assistant item, Pi also removes the results of its tool calls.
-- If the model deletes a tool result alone, Pi replaces it with `[removed]`.
-- An assistant edit keeps the thinking blocks and the tool call blocks.
-- Empty text removes the item.
-- Invalid JSON, unknown IDs, and added items change nothing.
-
-After each turn, the extension adds a hidden meter message to the session:
-
-```text
-[pi] turn 3 | context 23,180 / 1,000,000 tokens | total in 53,725 (cached 21,618) out 1,391 | $0.00 | 0.2 min elapsed | context edits applied to 1 items
-```
-
-The meter shows the turn number, the context size, the total tokens of the run, the cost, and the elapsed time. It also reports applied edits and file errors.
-
-The extension adds an `editable-context` system prompt section. This section gives the path of the context file and the path of the session file.
-
-## Limits
-
-- The model cannot add or reorder messages. Pi `context_edit` entries do not support this.
-- An edit of an old message invalidates the prompt cache from that message onward.
-- Pi threshold compaction stays active. After compaction, the file contains only the messages that Pi keeps.
-- If the model removes a user message, two assistant messages can become adjacent. Provider behavior for this case is not tested.
-- After `/reload`, the extension rewrites the file without a comparison. Unapplied edits are lost.
-- Another extension that also edits context, such as an observational memory extension, can conflict with this extension. Use one context manager in a session.
+Then use `/reload` in normal Pi.
 
 ## Trial launcher
 
-`extensions/pi-freehand-context/pi-freehand` is a launcher script. It starts Pi in a trial mode. The normal `pi` command and its settings do not change.
+`extensions/pi-freehand-context/pi-freehand` starts the trial editor in `trial.ts`. It starts the Pi SDK through `cli.mjs`. The SDK is Pi's public library for creating sessions. The launcher finds the host package through `PI_HOST_DIR`, or through `npm root -g` when that variable is not set.
 
-The launcher runs `pi` with these options:
+The launcher loads only the trial editor. Its system prompt is the first set of instructions sent to the model. The model can edit or remove that text in the transcript file.
 
-- `-ne` turns off all configured extensions. The launcher then loads only the extensions in its list with `-e`.
-- `-e extensions/pi-freehand-context` always loads this extension.
-- `--system-prompt SYSTEM.example.md` replaces Pi's default prompt, tool list, and rules. Pi still adds `AGENTS.md` files, skills, and extension sections.
-- `--tools <list>` sets the tools that the model sees. Pi ignores a name that no loaded extension registers.
+The launcher copies project context, skills, tool help, extension prompt text, string reminders, and `--system-prompt` text into editable user support messages. A support message holds instructions or context for the model. Pi copies each section once. It does not restore a removed section when its source changes. A section with a new name can still appear once.
 
-The launcher passes all other arguments to `pi`. For example, `pi-freehand -c` continues the last session.
+These edits do not change source files or tool permissions. Executable tool declarations stay outside the editable file and follow Pi's active tools. Extensions can still enforce tool safety checks.
 
-Without a configuration file, the launcher loads `builtin:mcp` and `builtin:codemode`, and it gives the model `bash` and `codemode`.
+### Editable transcript
 
-### Configuration
+A transcript is the ordered list of messages sent to the model. Both modes use a private file at `<temp dir>/pi-freehand-context/<session id>.json`.
 
-The launcher reads `~/.config/pi-freehand/config.sh` if the file exists. Set `PI_FREEHAND_CONFIG` to use a different file. The file is a bash script that can set three variables:
+The trial uses full messages, not the standalone `id` and `text` items. The file contains `{"system":"...","items":[...]}`. Set `system` to an empty string to remove the system text. A leading system message remains to carry the active tool declarations.
 
-- `extensions`: a bash array of extension sources. Use a local path, `builtin:<name>`, `npm:<package>`, or `git:<host>/<owner>/<repo>`. The launcher skips a local path that does not exist and shows a warning.
-- `tools`: a comma-separated list of tool names.
-- `system_prompt`: the path of a system prompt file.
+The editor also accepts `{items:[...]}` or a bare message list. These formats keep the current system text. Message roles are `user`, `assistant`, and `toolResult`, which means the result from a tool call.
 
-In the file, `$repo_extensions` is the `extensions` folder of this repository. `extensions/pi-freehand-context/config.example.sh` is a full example.
+The editor accepts inline base64 image data. Base64 is text that encodes binary data. It checks tool calls and results as pairs, and keeps their order consistent. Edits to older messages keep messages from the current turn. The native Pi session history remains unchanged.
 
-Pi downloads `npm:` and `git:` sources on the first run. It keeps them in `~/.pi/agent/tmp/extensions/` and checks for updates at each start.
+The editor stores version 2 state in `freehand-transcript-v1` custom session records. It can load version 1 records. Version 1 did not save system edits, so its recovery uses the new default system text.
 
-### Set up on another machine
+The editor restores applied edits and pending recovery state after resume, reload, fork, or branch selection. A branch is one path through the session history. If a fork uses the unchanged default system text, Pi updates its file paths. Pi does not change edited system text.
 
-1. Install Pi and log in to your model provider. Use the Pi documentation for these steps.
+The editor saves pending file edits during a clean shutdown. On restart or branch selection, saved session state takes priority over the temporary file. File edits made while Pi is closed do not replace saved session state.
+
+If local JSON, system text, or tool pairs are invalid, the editor keeps the accepted transcript and does not retry. If the provider explicitly rejects input, the editor restores the accepted system text and transcript for the next request. It does not retry the request. It does not roll back edits for rate limits, network errors, aborts, length stops, or context exhaustion. Pi's normal transient retries remain separate.
+
+### Compaction and limits
+
+The trial settings wrapper disables automatic compaction before checks and after reload, session replacement, and ordinary settings saves. It ignores attempts to toggle compaction. It does not patch the installed Pi package.
+
+Manual `/compact` still uses native Pi history. It resets the editor to the native summary. That summary can include content that the editor removed earlier. Native export, the native interface, and child processes do not use the edited transcript.
+
+The session meter estimates edited context size separately from the native footer. It does not report an exact token count. The estimate excludes image data. Image token use depends on the provider. The cost includes this session only, not child processes.
+
+The terminal can suggest a normal Pi resume command. Use `pi-freehand -c` or `pi-freehand --session` to resume through the trial launcher. A full restart is required to load new launcher arguments.
+
+Compatibility was checked with installed Pi 1.8.0 and its shipped CLI helpers. Other Pi versions were not checked. Tests blocked network access and used synthetic providers. An isolated launcher check used RPC without a model request. The earlier native interactive startup check also used no live model request. The temporary interactive check used a temporary agent directory and exited cleanly with Ctrl+D.
+
+The local Sol 6.1 check reported `64000` and automatic compaction `false`. Normal Pi with `-ne` reported `500000` and `true`. Shared settings and authentication files stayed unchanged. The model file stayed absent. These context limits come from the existing personal Sol extension, not the portable launcher.
+
+This update does not change normal Pi, personal settings, delegation, or model selection. The trial still excludes `codemode` from its default tools.
+
+## Setup on another machine
+
+1. Install Pi and log in to your model provider.
 2. Clone this repository.
 3. Go to the repository root.
-4. Make a link to the launcher in a folder that is on your `PATH`:
+4. Link the launcher into a folder on your `PATH`:
 
    ```bash
    mkdir -p ~/.local/bin
@@ -95,58 +83,21 @@ Pi downloads `npm:` and `git:` sources on the first run. It keeps them in `~/.pi
    cp extensions/pi-freehand-context/config.example.sh ~/.config/pi-freehand/config.sh
    ```
 
-6. Edit `~/.config/pi-freehand/config.sh`. Add the extension of your model provider if Pi does not include that provider. Remove the extensions that you do not use.
-7. Start a trial session:
+6. Edit `~/.config/pi-freehand/config.sh`. Add your provider extension if Pi does not include your provider. Remove extensions that you do not use.
+7. Start the trial with `pi-freehand`.
 
-   ```bash
-   pi-freehand
-   ```
+The launcher reads `~/.config/pi-freehand/config.sh` when that file exists. Set `PI_FREEHAND_CONFIG` to use another file. The script can set the `extensions`, `tools`, and `system_prompt` variables. See `extensions/pi-freehand-context/config.example.sh` for an example.
 
-### Check the trial setup
+Pi downloads `npm:` and `git:` extensions at the first start. It stores them in `~/.pi/agent/tmp/extensions/` and checks for updates at each start.
 
-1. Run a short prompt and keep the session in a temporary folder:
+## Validation
 
-   ```bash
-   pi-freehand --session-dir /tmp/pi-freehand-check -p "Reply ok"
-   ```
-
-2. Open the new `.jsonl` file in `/tmp/pi-freehand-check`.
-3. Find the first `system` message. Its `toolsAdded` list shows the tools that the model saw. Its `sections` object must contain `editable-context`.
-4. Find the `custom_message` entry with `customType` `freehand-meter`. It contains the meter line.
-
-To check a context edit, ask the model to read a large file and then remove that output from its context file. The session file then contains a `context_edit` entry.
-
-### Go back to normal Pi
-
-Run `pi`. The launcher does not change Pi settings, so the normal setup starts.
-
-## Install in normal Pi
-
-To use the extension without the launcher, go to this repository root and install the local package:
+Run the three tests with Pi's installed jiti loader. Set `host` to the Pi package directory. The aliases provide Pi's import-only ESM packages, including `pi-ai`, which `docs/local-resources.md` does not alias.
 
 ```bash
-pi install "$PWD/extensions/pi-freehand-context"
-```
-
-Reload each open Pi session:
-
-```text
-/reload
-```
-
-Other extensions that change the context can conflict with this extension. See [Limits](#limits).
-
-## Validate
-
-Run the adjacent test with the host `jiti` setup in [Local Pi resources](local-resources.md):
-
-```bash
-node "$host/node_modules/jiti/lib/jiti-cli.mjs" extensions/pi-freehand-context/pi-freehand-context.test.ts
-```
-
-Run the repository checks:
-
-```bash
-git diff --check
-pre-commit run --all-files
+host="${PI_HOST_DIR:-$(npm root -g)/@earendil-works/pi-coding-agent}"
+export JITI_ALIAS="{\"@earendil-works/pi-coding-agent\":\"$host/dist/index.js\",\"@earendil-works/pi-ai\":\"$host/node_modules/@earendil-works/pi-ai/dist/index.js\",\"@earendil-works/pi-tui\":\"$host/node_modules/@earendil-works/pi-tui/dist/index.js\"}"
+for test in pi-freehand-context trial cli; do
+  node "$host/node_modules/jiti/lib/jiti-cli.mjs" "extensions/pi-freehand-context/$test.test.ts"
+done
 ```

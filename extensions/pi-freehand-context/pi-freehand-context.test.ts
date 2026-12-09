@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const require = createRequire(import.meta.url);
@@ -121,6 +123,33 @@ try {
 	assert.equal(handlers.get("turn_end")!({ entries: [] }, ctx).entries.length, 1);
 } finally {
 	rmSync(path, { force: true });
+}
+
+// Normal package users keep the original editor.
+assert.deepEqual(JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).pi.extensions, ["./pi-freehand-context.ts"]);
+
+// Capture launcher arguments without starting Pi or making network requests.
+const launcher = fileURLToPath(new URL("./pi-freehand", import.meta.url));
+const temp = mkdtempSync(join(tmpdir(), "pi-freehand-launcher-"));
+try {
+	writeFileSync(join(temp, "node"), '#!/bin/bash\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+	for (const config of [join(temp, "missing-config"), fileURLToPath(new URL("./config.example.sh", import.meta.url))]) {
+		const args = execFileSync("bash", [launcher, "--offline", "--mode", "rpc"], {
+			env: { ...process.env, PATH: `${temp}${delimiter}${process.env.PATH}`, PI_FREEHAND_CONFIG: config, PI_HOST_DIR: temp },
+			encoding: "utf8",
+		}).trimEnd().split("\n");
+		assert.ok(args.includes(fileURLToPath(new URL("./trial.ts", import.meta.url))));
+		assert.ok(args[0].endsWith("/cli.mjs"));
+		assert.ok(!args.includes(fileURLToPath(new URL(".", import.meta.url)).replace(/\/$/, "")));
+		assert.ok(!args.includes("builtin:codemode"));
+		const tools = args[args.indexOf("--tools") + 1].split(",");
+		assert.ok(!tools.includes("codemode"));
+		assert.ok(tools.includes("bash"));
+		if (config.endsWith("missing-config")) assert.deepEqual(tools, ["bash"]);
+		assert.deepEqual(args.slice(-3), ["--offline", "--mode", "rpc"]);
+	}
+} finally {
+	rmSync(temp, { recursive: true, force: true });
 }
 
 console.log("ok");

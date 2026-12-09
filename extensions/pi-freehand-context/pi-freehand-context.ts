@@ -127,7 +127,7 @@ function diffItems(snapshot: Snapshot, fileText: string): { edits: Edit[]; notes
 
 const fmt = (value: number) => Math.round(value).toLocaleString("en-US");
 
-function meterLine(ctx: ExtensionContext, turn: number, startedAt: number, notes: string[]): string {
+export function meterLine(ctx: ExtensionContext, turn: number, startedAt: number, notes: string[]): string {
 	let input = 0;
 	let cached = 0;
 	let output = 0;

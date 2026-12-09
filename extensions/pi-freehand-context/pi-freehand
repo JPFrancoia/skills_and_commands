@@ -3,17 +3,18 @@
 # The normal `pi` command is unchanged. Settings come from ${PI_FREEHAND_CONFIG:-~/.config/pi-freehand/config.sh}.
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 repo_extensions="$(dirname "$here")"
-extensions=(builtin:mcp builtin:codemode)
-tools="bash,codemode"
+extensions=(builtin:mcp)
+tools="bash"
 system_prompt="$here/SYSTEM.example.md"
 config="${PI_FREEHAND_CONFIG:-$HOME/.config/pi-freehand/config.sh}"
 if [ -f "$config" ]; then source "$config"; fi
 
-args=(-ne -e "$here")
+args=(-ne -e "$here/trial.ts")
 for e in "${extensions[@]}"; do
 	case "$e" in
 		*:*) args+=(-e "$e") ;; # builtin:, npm:, git: and URL sources
 		*) if [ -e "$e" ]; then args+=(-e "$e"); else echo "pi-freehand: skipped missing extension $e" >&2; fi ;;
 	esac
 done
-exec pi "${args[@]}" --system-prompt "$system_prompt" --tools "$tools" "$@"
+host="${PI_HOST_DIR:-$(npm root -g)/@earendil-works/pi-coding-agent}"
+exec node "$here/cli.mjs" "$host/dist/index.js" "${args[@]}" --system-prompt "$system_prompt" --tools "$tools" "$@"
