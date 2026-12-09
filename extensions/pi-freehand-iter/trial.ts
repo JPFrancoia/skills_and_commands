@@ -94,6 +94,26 @@ function compactSkills(text: string): string {
 	return ["Skills: read a skill's file with bash when the task matches it.", ...lines].join("\n");
 }
 
+// A cache point after the last support message: a context edit later in the file then reuses that prefix.
+// Anthropic allows 4 cache points. Pi uses up to 3 (system, last tool, last message).
+function markSupportEnd(payload: any): any {
+	const messages = payload?.messages;
+	if (!Array.isArray(messages)) return undefined;
+	const marker = JSON.stringify(payload).match(/"cache_control":(\{[^}]*\})/);
+	if (!marker || (JSON.stringify(payload).match(/"cache_control"/g) ?? []).length >= 4) return undefined;
+	const text = (m: any) => typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: any) => b.text ?? "").join("") : "";
+	let last = -1;
+	messages.forEach((m: any, i: number) => { if (m.role === "user" && text(m).startsWith("<supporting_context")) last = i; });
+	// The last message already has a cache point.
+	if (last < 0 || last === messages.length - 1) return undefined;
+	const m = messages[last];
+	if (typeof m.content === "string") m.content = [{ type: "text", text: m.content }];
+	const block = m.content.at(-1);
+	if (!block || block.type !== "text" || block.cache_control) return undefined;
+	block.cache_control = JSON.parse(marker[1]);
+	return payload;
+}
+
 function inputRejected(status: number | undefined, error: string): boolean {
 	if (/\b429\b|rate.?limit|overload|network|timed? ?out|connection|abort|reasoning_effort|\beffort\b|context.{0,30}(?:length|window|limit)|maximum context|prompt is too long/i.test(error)) return false;
 	const input = /\b(?:input|messages|content|image|tool.?call|function.?call|signature|encrypted)\b/i.test(error);
@@ -226,7 +246,10 @@ export default function (pi: ExtensionAPI) {
 		pi.appendEntry(STATE, { version: 2, reset: true });
 	});
 	pi.on("agent_start", () => { turn = 0; startedAt = Date.now(); });
-	pi.on("before_provider_request", () => { status = undefined; });
+	pi.on("before_provider_request", (event) => {
+		status = undefined;
+		return markSupportEnd((event as any).payload);
+	});
 	pi.on("after_provider_response", (event) => { status = event.status; });
 	pi.on("message_end", (event, ctx) => {
 		if (!state || event.message.role !== "assistant") return;
@@ -322,4 +345,4 @@ export default function (pi: ExtensionAPI) {
 	});
 }
 
-export const __test__ = { validateItems, inputRejected, prompt, compactSkills, STATE };
+export const __test__ = { validateItems, inputRejected, prompt, compactSkills, markSupportEnd, STATE };

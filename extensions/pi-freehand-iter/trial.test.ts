@@ -392,3 +392,18 @@ console.log("trial.test.ts passed");
 	assert.equal(__test__.compactSkills(xml), "Skills: read a skill's file with bash when the task matches it.\n- pdf: Edit PDFs. /s/pdf/SKILL.md");
 	assert.equal(__test__.compactSkills("SKILL LIST"), "SKILL LIST");
 }
+
+// A cache point goes on the last support message, with the same settings as Pi's own cache points.
+{
+	const cc = { type: "ephemeral" };
+	const payload = { system: [{ type: "text", text: "S", cache_control: cc }], messages: [
+		{ role: "user", content: "<supporting_context section=\"a\">\nA\n</supporting_context>" },
+		{ role: "user", content: "<supporting_context section=\"b\">\nB\n</supporting_context>" },
+		{ role: "user", content: [{ type: "text", text: "task", cache_control: cc }] },
+	] };
+	const out = __test__.markSupportEnd(structuredClone(payload));
+	assert.deepEqual(out.messages[1].content, [{ type: "text", text: "<supporting_context section=\"b\">\nB\n</supporting_context>", cache_control: cc }]);
+	assert.equal(out.messages[0].content, payload.messages[0].content);
+	const full = structuredClone(payload); full.tools = [{ cache_control: cc }, { cache_control: cc }];
+	assert.equal(__test__.markSupportEnd(full), undefined);
+}
