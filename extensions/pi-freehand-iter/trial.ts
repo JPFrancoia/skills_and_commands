@@ -92,20 +92,15 @@ function inputRejected(status: number | undefined, error: string): boolean {
 
 function prompt(path: string, sessionFile: string | undefined): string {
 	return [
-		"You are a coding agent in Pi. Manage the task and your conversation yourself.",
-		`Your editable conversation is in ${path}. It contains {\"system\": \"...\", \"items\": [...]} in Pi message format.`,
-		"Edit system to change or remove system instructions. An empty string removes all system text. Tool declarations stay outside this file.",
-		"Supporting instructions enter items once per section. Pi does not restore removed text when its source changes.",
-		"Each item has role, content, and timestamp. User content can be text or text/image blocks. Assistant and toolResult content are block arrays.",
-		"Add, remove, shorten, or reorder messages. You can replace old messages with a user summary. Keep tool calls and their results together and in order.",
-		'Add images to user content as {"type":"image","mimeType":"image/png","data":"BASE64"}. Use inline base64, not paths or URLs.',
-		"Pi saves the file after each turn and before each request. Edits keep the new messages from the current turn. The original session history stays unchanged.",
-		"Automatic compaction is disabled in this trial. Use this file to manage context. Invalid edits keep the previous context. A provider input rejection restores the last accepted context without an automatic retry.",
-		sessionFile ? `The full session history is in ${sessionFile}.` : "",
-		"The meter reports estimated context size, usage, cost, and elapsed time. Image tokens depend on the provider.",
-		`A bash command without a timeout is killed after ${BASH_TIMEOUT_S} seconds. For a longer job, run it detached with nohup CMD > LOG 2>&1 & and read LOG later.`,
-		"When the task is done, reply without a tool call. Say what you produced and where.",
-	].filter(Boolean).join("\n");
+		"You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. Your goal is to complete the task as efficiently and accurately as possible.",
+		"",
+		`Your editable context is stored in ${path} as {"system": "...", "items": [...]}. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything, including this system text; if the file changes, your version is what gets sent next. Good context management reduces overhead and removes irrelevant information so you stay focused. Keep each tool call with its result. To view an image, add {"type":"image","mimeType":"image/png","data":"BASE64"} to a user item.`,
+		sessionFile ? `The unedited history stays in ${sessionFile}.` : "",
+		"",
+		`A bash command without a timeout is killed after ${BASH_TIMEOUT_S} seconds. For a longer job, run it detached: nohup CMD > LOG 2>&1 & then read LOG later.`,
+		"",
+		"After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.",
+	].filter((line, index, all) => line || all[index - 1]).join("\n");
 }
 
 export default function (pi: ExtensionAPI) {
