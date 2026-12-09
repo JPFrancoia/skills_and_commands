@@ -82,6 +82,18 @@ function validateItems(value: unknown, model: any): Message[] {
 	});
 }
 
+// One line per skill instead of Pi's XML block: about a third of the size, same names and paths.
+function compactSkills(text: string): string {
+	const skills = [...text.matchAll(/<skill>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<location>([\s\S]*?)<\/location>\s*<\/skill>/g)];
+	if (!skills.length) return text;
+	const unescape = (value: string) => value.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+	const lines = skills.map(([, name, description, location]) => {
+		const first = unescape(description.trim()).split(/(?<=\.)\s/)[0];
+		return `- ${name.trim()}: ${first} ${location.trim()}`;
+	});
+	return ["Skills: read a skill's file with bash when the task matches it.", ...lines].join("\n");
+}
+
 function inputRejected(status: number | undefined, error: string): boolean {
 	if (/\b429\b|rate.?limit|overload|network|timed? ?out|connection|abort|reasoning_effort|\beffort\b|context.{0,30}(?:length|window|limit)|maximum context|prompt is too long/i.test(error)) return false;
 	const input = /\b(?:input|messages|content|image|tool.?call|function.?call|signature|encrypted)\b/i.test(error);
@@ -252,7 +264,7 @@ export default function (pi: ExtensionAPI) {
 		// Like native freehand's <environment> block: saves a tool call to learn the date.
 		support.environment = `date: ${new Date().toISOString().slice(0, 10)}\nos: ${process.platform} (${process.arch})\nshell: bash`;
 		for (const [name, text] of Object.entries(head.sections ?? {})) {
-			if (typeof text === "string" && !["preamble", "editable-context", "freehand-trial"].includes(name)) support[name] = text;
+			if (typeof text === "string" && !["preamble", "editable-context", "freehand-trial"].includes(name)) support[name] = name === "skills" ? compactSkills(text) : text;
 		}
 		// Request-only reminders have no session entry. Make their text editable once, not once per turn.
 		const stored = new Set(ctx.sessionManager.buildSessionProjection().entries.flatMap(entry => entry.messages.filter(message => message.role === "custom").map(message => JSON.stringify(message))));
@@ -278,14 +290,22 @@ export default function (pi: ExtensionAPI) {
 		persist();
 		write(ctx);
 		turn++;
-		const tokens = Math.ceil(JSON.stringify([state.system, tools, state.items], (_key, value) => value?.type === "image" ? { ...value, data: "[image data]" } : value).length / 4);
+		const chars = (value: unknown) => Math.ceil(JSON.stringify(value, (_key, v) => v?.type === "image" ? { ...v, data: "[image data]" } : v).length / 4);
+		// Like native freehand: the real size of the last request plus its reply and the new tool results.
+		// Characters / 4 undercounts by about 25%, so the model only sees an estimate after an edit.
+		const usage = (event as any).message?.usage;
+		const real = !state.pending && usage ? (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0) : 0;
+		const tokens = real ? real + chars(event.toolResults ?? []) : chars([state.system, tools, state.items]);
 		const contextWindow = ctx.model?.contextWindow ?? 0;
 		const meter = meterLine({ ...ctx, getContextUsage: () => ({ tokens, contextWindow, percent: contextWindow ? tokens / contextWindow * 100 : 0 }) }, turn, startedAt, notes)
-			.replace("| context ", "| estimated context ");
+			.replace("| context ", real ? "| context " : "| estimated context ");
+		const warning = contextWindow && tokens > contextWindow * 0.7
+			? ` | context is ${Math.round(tokens / contextWindow * 100)}% of the window. Requests fail when it is full, so edit ${path(ctx)} now to remove what you no longer need.`
+			: "";
 		notes = [];
 		// A meter after the final answer hides that answer from print mode, and the model cannot act on it.
 		if (!event.toolResults?.length) return;
-		return { entries: [...event.entries, { type: "custom_message", customType: "freehand-meter", content: meter, display: false }] };
+		return { entries: [...event.entries, { type: "custom_message", customType: "freehand-meter", content: meter + warning, display: false }] };
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (!state) return;
@@ -296,4 +316,4 @@ export default function (pi: ExtensionAPI) {
 	});
 }
 
-export const __test__ = { validateItems, inputRejected, prompt, STATE };
+export const __test__ = { validateItems, inputRejected, prompt, compactSkills, STATE };

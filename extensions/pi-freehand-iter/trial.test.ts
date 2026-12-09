@@ -385,3 +385,10 @@ try {
 	rmSync(directory, { recursive: true, force: true });
 }
 console.log("trial.test.ts passed");
+
+// The skills list keeps each name, first sentence, and path on one line.
+{
+	const xml = `<skills>\n<available_skills>\n  <skill>\n    <name>pdf</name>\n    <description>Edit PDFs. Use for &quot;forms&quot;.</description>\n    <location>/s/pdf/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>`;
+	assert.equal(__test__.compactSkills(xml), "Skills: read a skill's file with bash when the task matches it.\n- pdf: Edit PDFs. /s/pdf/SKILL.md");
+	assert.equal(__test__.compactSkills("SKILL LIST"), "SKILL LIST");
+}
