@@ -4,7 +4,7 @@
   "type": "module",
   "pi": {
     "extensions": [
-      "./pi-freehand-iter.ts"
+      "./pi-freehand-context.ts"
     ]
   }
 }

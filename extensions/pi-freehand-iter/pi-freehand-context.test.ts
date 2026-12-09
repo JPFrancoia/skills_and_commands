@@ -129,7 +129,7 @@ try {
 assert.deepEqual(JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).pi.extensions, ["./pi-freehand-context.ts"]);
 
 // Capture launcher arguments without starting Pi or making network requests.
-const launcher = fileURLToPath(new URL("./pi-freehand", import.meta.url));
+const launcher = fileURLToPath(new URL("./pi-freehand-iter", import.meta.url));
 const temp = mkdtempSync(join(tmpdir(), "pi-freehand-launcher-"));
 try {
 	writeFileSync(join(temp, "node"), '#!/bin/bash\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
