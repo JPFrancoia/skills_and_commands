@@ -1,10 +1,10 @@
 {
-  "name": "pi-freehand-iter",
+  "name": "pi-freehand",
   "private": true,
   "type": "module",
   "pi": {
     "extensions": [
-      "./pi-freehand-context.ts"
+      "./pi-freehand.ts"
     ]
   }
 }

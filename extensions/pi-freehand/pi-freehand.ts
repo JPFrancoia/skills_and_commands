@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import { convertToLlm, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { meterLine } from "./pi-freehand-context.ts";
 
 type Message = { role: string; content: any; timestamp: number; [key: string]: any };
 type State = {
@@ -21,6 +20,10 @@ type State = {
 };
 const STATE = "freehand-transcript-v1";
 const BASH_TIMEOUT_S = 120;
+// The freehand system text. {context_file}, {session_file} and {bash_timeout} are filled in per session.
+const SYSTEM = readFileSync(new URL("./SYSTEM.md", import.meta.url), "utf8").trim();
+// Replaces Pi's default prompt, which describes Pi's own tools and docs. It is not copied into the context.
+const DEFAULT_PREAMBLE = "pi-freehand";
 const clone = <T>(value: T): T => structuredClone(value);
 const encode = (value: { system: string; items: Message[] }) => JSON.stringify({ system: value.system, items: value.items }, null, 1);
 const object = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -114,6 +117,27 @@ function markSupportEnd(payload: any): any {
 	return payload;
 }
 
+const fmt = (value: number) => Math.round(value).toLocaleString("en-US");
+
+function meterLine(ctx: ExtensionContext, turn: number, startedAt: number, notes: string[]): string {
+	let input = 0;
+	let cached = 0;
+	let output = 0;
+	let cost = 0;
+	for (const entry of ctx.sessionManager.getBranch() as any[]) {
+		const usage = entry.type === "message" && entry.message?.role === "assistant" ? entry.message.usage : undefined;
+		if (!usage) continue;
+		input += (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+		cached += usage.cacheRead ?? 0;
+		output += usage.output ?? 0;
+		cost += usage.cost?.total ?? 0;
+	}
+	const usage = ctx.getContextUsage();
+	const context = usage ? `${usage.tokens == null ? "?" : fmt(usage.tokens)} / ${fmt(usage.contextWindow)}` : "?";
+	const minutes = ((Date.now() - startedAt) / 60000).toFixed(1);
+	return [`[pi] turn ${turn}`, `context ${context} tokens`, `total in ${fmt(input)} (cached ${fmt(cached)}) out ${fmt(output)}`, `$${cost.toFixed(2)}`, `${minutes} min elapsed`, ...notes].join(" | ");
+}
+
 function inputRejected(status: number | undefined, error: string): boolean {
 	if (/\b429\b|rate.?limit|overload|network|timed? ?out|connection|abort|reasoning_effort|\beffort\b|context.{0,30}(?:length|window|limit)|maximum context|prompt is too long/i.test(error)) return false;
 	const input = /\b(?:input|messages|content|image|tool.?call|function.?call|signature|encrypted)\b/i.test(error);
@@ -123,17 +147,12 @@ function inputRejected(status: number | undefined, error: string): boolean {
 }
 
 function prompt(path: string, sessionFile: string | undefined): string {
-	return [
-		"You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. Your goal is to complete the task as efficiently and accurately as possible.",
-		"",
-		`Your editable context is stored in ${path} as {"system": "...", "items": [...]}. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything, including this system text; if the file changes, your version is what gets sent next. Good context management reduces overhead and removes irrelevant information so you stay focused. Keep each tool call with its result. To view an image, add {"type":"image","mimeType":"image/png","data":"BASE64"} to a user item.`,
-		sessionFile ? `The unedited history stays in ${sessionFile}.` : "",
-		"",
-		"When two or more commands do not depend on each other, call them in the same turn: each turn sends the whole context again.",
-		`A bash command without a timeout is killed after ${BASH_TIMEOUT_S} seconds. For a longer job, run it detached: nohup CMD > LOG 2>&1 & then read LOG later.`,
-		"",
-		"After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.",
-	].filter((line, index, all) => line || all[index - 1]).join("\n");
+	return SYSTEM.split("\n")
+		.filter((line) => sessionFile || !line.includes("{session_file}"))
+		.join("\n")
+		.replaceAll("{context_file}", path)
+		.replaceAll("{session_file}", sessionFile ?? "")
+		.replaceAll("{bash_timeout}", String(BASH_TIMEOUT_S));
 }
 
 export default function (pi: ExtensionAPI) {
@@ -149,7 +168,7 @@ export default function (pi: ExtensionAPI) {
 	const path = (ctx: ExtensionContext) => {
 		const id = ctx.sessionManager.getSessionId();
 		const name = /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : createHash("sha256").update(id).digest("hex");
-		return join(tmpdir(), "pi-freehand-context", `${name}.json`);
+		return join(tmpdir(), "pi-freehand", `${name}.json`);
 	};
 	const notify = (ctx: ExtensionContext, text: string) => { notes.push(text); ctx.ui.notify(text, "warning"); };
 	const persist = () => {
@@ -239,6 +258,18 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", (event) => {
 		if (event.toolName === "bash" && (event.input as any).timeout === undefined) (event.input as any).timeout = BASH_TIMEOUT_S;
 	});
+	pi.on("before_agent_start", (event) => {
+		const options = event.systemPromptOptions as any;
+		// Pi applies a forced prompt after context_with_system, which would bypass the editable system text.
+		// Later handlers can still force one, so a setter turns each forced prompt into editable support text.
+		const forced = options.forceSystemPrompt;
+		if (!options.customPrompt) options.customPrompt = DEFAULT_PREAMBLE;
+		Object.defineProperty(options, "forceSystemPrompt", { configurable: true, enumerable: false, get: () => undefined,
+			set: (value: unknown) => { if (typeof value === "string") options.customPrompt = value; } });
+		if (forced !== undefined) options.forceSystemPrompt = forced;
+	});
+	// The model manages its own context. Manual /compact still works.
+	pi.on("session_before_compact", (event) => (event as any).reason === "manual" ? undefined : { cancel: true });
 	pi.on("session_start", restore);
 	pi.on("session_tree", restore);
 	pi.on("session_compact", () => {
@@ -285,7 +316,7 @@ export default function (pi: ExtensionAPI) {
 		else edits(ctx);
 		const support: Record<string, string> = {};
 		const preamble = [head.content, head.sections?.preamble].filter((text) => typeof text === "string" && text.length).join("\n\n");
-		if (preamble) support.preamble = preamble;
+		if (preamble && preamble !== DEFAULT_PREAMBLE) support.preamble = preamble;
 		// Like native freehand's <environment> block: saves a tool call to learn the date.
 		support.environment = `date: ${new Date().toISOString().slice(0, 10)}\nos: ${process.platform} (${process.arch})\nshell: bash`;
 		for (const [name, text] of Object.entries(head.sections ?? {})) {

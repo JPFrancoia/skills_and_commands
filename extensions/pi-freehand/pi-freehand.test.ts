@@ -10,8 +10,8 @@ process.env.NODE_PATH = [join(homedir(), ".pi/agent/npm/node_modules"), join(hom
 (require("node:module") as any)._initPaths();
 const sdk = await import("@earendil-works/pi-coding-agent");
 const ai = await import("@earendil-works/pi-ai");
-const { default: trial, __test__ } = await import("./trial.ts");
-const { makePromptEditable } = await import("./cli.mjs");
+const { default: trial, __test__ } = await import("./pi-freehand.ts");
+const freehandPlugin = trial;
 const model = { id: "synthetic", name: "Synthetic", provider: "freehand-test", api: "freehand-test", contextWindow: 64000, maxTokens: 1000, reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const user = (text: string) => ({ role: "user", content: text, timestamp: 0 });
 const answer = (text: string, stopReason = "stop", content?: any[]) => ({ role: "assistant", content: content ?? [{ type: "text", text }], api: model.api, provider: model.provider, model: model.id, timestamp: 0, stopReason, usage: { input: 100, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 101, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
@@ -39,7 +39,7 @@ function harness(manager = sdk.SessionManager.inMemory(process.cwd())) {
 	trial({ on: (name: string, fn: Function) => handlers.set(name, fn), appendEntry: (name: string, data: any) => manager.appendCustomEntry(name, data) } as any);
 	const ctx = { sessionManager: manager, model, ui: { notify: (text: string) => warnings.push(text) }, getContextUsage: () => ({ tokens: 999999, contextWindow: 64000, percent: 1500 }) } as any;
 	const emit = (name: string, event = {}) => handlers.get(name)?.(event, ctx);
-	const path = join(tmpdir(), "pi-freehand-context", `${manager.getSessionId()}.json`);
+	const path = join(tmpdir(), "pi-freehand", `${manager.getSessionId()}.json`);
 	const read = () => JSON.parse(readFileSync(path, "utf8")).items;
 	const system = () => JSON.parse(readFileSync(path, "utf8")).system;
 	const edit = (items: any[], system?: string) => writeFileSync(path, JSON.stringify({ items, ...(system === undefined ? {} : { system }) }));
@@ -284,7 +284,7 @@ try {
 	let response: "edit" | "stop" | "reject" = "edit";
 	const settings = sdk.SettingsManager.inMemory({ compaction: { enabled: false, keepRecentTokens: 0 }, retry: { enabled: false }, defaultProvider: model.provider, defaultModel: model.id });
 	const loader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
-		additionalExtensionPaths: [fileURLToPath(new URL("./trial.ts", import.meta.url))],
+		additionalExtensionPaths: [fileURLToPath(new URL("./pi-freehand.ts", import.meta.url))],
 		extensionFactories: [(pi: any) => {
 			pi.on("before_agent_start", () => ({ systemPrompt: "Forced extension prompt" }));
 			pi.on("session_before_compact", (event: any) => ({ compaction: { summary: "Synthetic manual summary", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } }));
@@ -303,11 +303,11 @@ try {
 			} });
 			pi.registerTool({ name: "edit_context", label: "Edit context", description: "Synthetic context edit", parameters: { type: "object", properties: {}, additionalProperties: false },
 				execute: async (_id: string, _args: any, _signal: any, _update: any, ctx: any) => {
-					sdkPath = join(tmpdir(), "pi-freehand-context", `${ctx.sessionManager.getSessionId()}.json`);
+					sdkPath = join(tmpdir(), "pi-freehand", `${ctx.sessionManager.getSessionId()}.json`);
 					writeFileSync(sdkPath, JSON.stringify({ system: "Synthetic edited system", items: [user("synthetic checkpoint"), { role: "user", content: [image], timestamp: 0 }] }));
 					return { content: [{ type: "text", text: "edited" }] };
 				} });
-		}, makePromptEditable] });
+		}] });
 	await loader.reload();
 	({ session } = await sdk.createAgentSession({ cwd, agentDir, settingsManager: settings, resourceLoader: loader, sessionManager: sdk.SessionManager.create(cwd, join(directory, "sessions")) }));
 	await session.bindExtensions({ onError: (error: any) => errors.push(error) });
@@ -367,7 +367,7 @@ try {
 		({ session } = await sdk.createAgentSession({ cwd, agentDir, settingsManager: settings, resourceLoader: loader, sessionManager: manager }));
 		await session.bindExtensions({ onError: (error: any) => errors.push(error) });
 		await session.setModel(session.modelRuntime.getModel(model.provider, model.id));
-		forkPath = join(tmpdir(), "pi-freehand-context", `${manager.getSessionId()}.json`);
+		forkPath = join(tmpdir(), "pi-freehand", `${manager.getSessionId()}.json`);
 		await session.prompt("continue from saved context");
 		assert.ok(JSON.stringify(requests.at(-1)).includes("saved checkpoint"));
 		assert.equal(ai.getCurrentSystemPrompt(requests.at(-1) as any), "Saved system");
@@ -384,7 +384,7 @@ try {
 	if (oldOffline === undefined) delete process.env.PI_OFFLINE; else process.env.PI_OFFLINE = oldOffline;
 	rmSync(directory, { recursive: true, force: true });
 }
-console.log("trial.test.ts passed");
+console.log("pi-freehand.test.ts passed");
 
 // The skills list keeps each name, first sentence, and path on one line.
 {
@@ -406,4 +406,26 @@ console.log("trial.test.ts passed");
 	assert.equal(out.messages[0].content, payload.messages[0].content);
 	const full = structuredClone(payload); full.tools = [{ cache_control: cc }, { cache_control: cc }];
 	assert.equal(__test__.markSupportEnd(full), undefined);
+}
+
+// SYSTEM.md placeholders are filled in. Without a session file, its line is left out.
+{
+	const text = __test__.prompt("/tmp/ctx.json", "/s/session.jsonl");
+	assert.ok(text.includes("/tmp/ctx.json") && text.includes("/s/session.jsonl") && text.includes("killed after 120 seconds"));
+	assert.ok(!/\{(context_file|session_file|bash_timeout)\}/.test(text));
+	assert.ok(!__test__.prompt("/tmp/ctx.json", undefined).includes("unedited history"));
+}
+
+// Automatic compaction is cancelled. Manual /compact still runs. Pi's default prompt is replaced.
+{
+	const handlers = new Map<string, Function>();
+	freehandPlugin({ on: (name: string, fn: Function) => handlers.set(name, fn), appendEntry: () => {} } as any);
+	for (const reason of ["threshold", "overflow"]) assert.deepEqual(handlers.get("session_before_compact")!({ reason }), { cancel: true });
+	assert.equal(handlers.get("session_before_compact")!({ reason: "manual" }), undefined);
+	const options: any = {};
+	handlers.get("before_agent_start")!({ systemPromptOptions: options });
+	assert.equal(options.customPrompt, "pi-freehand");
+	options.forceSystemPrompt = "Forced later";
+	assert.equal(options.customPrompt, "Forced later");
+	assert.equal(options.forceSystemPrompt, undefined);
 }

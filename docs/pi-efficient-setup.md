@@ -1,6 +1,6 @@
 # Efficient Pi setup
 
-This page explains how to set up Pi so that each turn costs less and the work finishes sooner. The rules come from benchmark runs of Pi against native freehand. See [Pi Freehand iteration](pi-freehand-iter.md) for the measured results.
+This page explains how to set up Pi so that each turn costs less and the work finishes sooner. The rules come from benchmark runs of Pi against native freehand. See [Pi Freehand](pi-freehand.md) for the measured results.
 
 ## How the prompt cache works
 
@@ -67,13 +67,11 @@ export default function simpleLanguageReminder(pi: ExtensionAPI) {
 
 Pi stores the message after each user prompt, so the model still reads it close to the new request.
 
-`pi-autonomous` still appends its instructions in a `context` hook when autonomous mode is on. Expect a cache write of the full conversation on each turn in that mode.
-
 ## Rule 2: give each `bash` call a timeout
 
 The Pi `bash` tool has no default timeout. In benchmark runs, the model started log queries that ran for 300 to 662 seconds. These calls also let the prompt cache expire.
 
-`pi-freehand-iter` sets a 120-second timeout on each `bash` call that has none. Its system prompt tells the model to run longer jobs with `nohup CMD > LOG 2>&1 &` and to read the log later. This change cut the mean wall time from 934 seconds to 469 seconds.
+`pi-freehand` sets a 120-second timeout on each `bash` call that has none. Its system prompt tells the model to run longer jobs with `nohup CMD > LOG 2>&1 &` and to read the log later. This change cut the mean wall time from 934 seconds to 469 seconds.
 
 To get the same behavior in normal Pi, add this hook to an extension:
 
@@ -101,7 +99,7 @@ To make the start smaller:
 1. Load only the tools that the model uses. In the benchmark, the model used `bash` for almost every call.
 2. Remove extensions that add prompt text you do not need.
 3. Keep `~/.pi/agent/AGENTS.md` short. Do not repeat rules that a project `AGENTS.md` already gives.
-4. Use `pi-freehand-iter`. It writes the skills list as one line per skill, which is about one third of the size.
+4. Use `pi-freehand`. It writes the skills list as one line per skill, which is about one third of the size.
 
 ## Rule 4: in a small context window, use the real token count
 
@@ -109,56 +107,16 @@ Pi limits the output size to the free space in the context window. When the inpu
 
 The model must therefore edit its context before the window is full. For this, the model needs a correct size. The old meter divided characters by 4. That estimate was about 25% too low, so the model did not edit.
 
-`pi-freehand-iter` does these things:
+`pi-freehand` does these things:
 
 - The meter shows the real token count of the last request.
 - When the context first passes 70% of the window, the meter adds a warning. Above 85%, the warning shows on every turn.
 - The warning asks for rare, deep edits that bring the context under 40% of the window. Each edit makes the next request write the edited part to the cache again, so a few deep edits cost less than many small edits.
 - A fourth cache point goes after the support messages. After a context edit, the next request still reads them from the cache.
 
-## Set up normal Pi
+## Set up Pi
 
-1. Remove extensions that append text in a `context` hook, or change them to use `before_agent_start`.
-2. Reload each open Pi session:
-
-   ```text
-   /reload
-   ```
-
-3. Remove packages that you do not use from `packages` in `~/.pi/agent/settings.json`.
-4. Make `~/.pi/agent/AGENTS.md` shorter where possible.
-5. Check the cache with the script in [Check the cache](#check-the-cache).
-
-## Set up the lean launcher
-
-`pi-freehand-iter` starts Pi with an editable transcript, a short system prompt, a short tool list, and all changes from this page. It reads the same configuration file as `pi-freehand`.
-
-1. Go to the repository root.
-2. Link the launcher into a folder on your `PATH`:
-
-   ```bash
-   mkdir -p ~/.local/bin
-   ln -s "$PWD/extensions/pi-freehand-iter/pi-freehand-iter" ~/.local/bin/pi-freehand-iter
-   ```
-
-3. If `~/.config/pi-freehand/config.sh` does not exist, copy the example:
-
-   ```bash
-   mkdir -p ~/.config/pi-freehand
-   cp extensions/pi-freehand-iter/config.example.sh ~/.config/pi-freehand/config.sh
-   ```
-
-4. Edit `extensions` in that file. Add your provider extension if Pi does not include your provider. Remove extensions that you do not use.
-5. Edit `tools` in that file. Start with `tools="bash"` and add a tool only when you use it.
-6. Start the launcher:
-
-   ```bash
-   pi-freehand-iter
-   ```
-
-7. To resume a session, use `pi-freehand-iter -c` or `pi-freehand-iter --session <file>`.
-
-To use another configuration file, set `PI_FREEHAND_CONFIG`.
+See [Pi Freehand setup](pi-freehand-iter-setup.md) for the complete setup with all rules on this page.
 
 ## Test a small context window
 
@@ -174,10 +132,10 @@ Use a small window to make the model edit its context, as in a long task. Do not
      "modelOverrides": {"<model>": {"contextWindow": 64000, "maxTokens": 32000}}}}}
    ```
 
-5. Start the launcher with the test folder:
+5. Start Pi with the test folder:
 
    ```bash
-   PI_CODING_AGENT_DIR=~/pi-small-window/agent pi-freehand-iter --model <provider>/<model>
+   PI_CODING_AGENT_DIR=~/pi-small-window/agent pi --model <provider>/<model>
    ```
 
 ## Check the cache

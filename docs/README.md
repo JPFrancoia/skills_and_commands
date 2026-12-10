@@ -8,9 +8,9 @@
 - [Pi recap](pi-recap.md) — three-line recap behavior, model configuration, privacy, installation, and validation.
 - [Pi work summary](pi-work-summary.md) — grouped tool activity, elapsed time, model settings, privacy, installation, and validation.
 - [Pi Dream](pi-dream.md) — Markdown memory, session batches, review, privacy, installation, and validation.
-- [Pi Freehand context](pi-freehand-context.md) — editable system text and messages, meter, limits, launcher, setup, and checks.
-- [Efficient Pi setup](pi-efficient-setup.md) — prompt cache, tool timeout, lean launcher, and checks for cost per turn.
-- [Pi Freehand iteration](pi-freehand-iter.md) — trial launcher changes that match native freehand, with measured results.
+- [Efficient Pi setup](pi-efficient-setup.md) — prompt cache rules, tool timeout, small context window test, and cache check.
+- [Pi Freehand setup](pi-freehand-iter-setup.md) — step-by-step setup of Pi with the freehand approach, for a new machine.
+- [Pi Freehand](pi-freehand.md) — editable context, freehand system prompt, meter, context warning, and measured results.
 - [Pi Jev router](pi-jev-router.md) — four-level Codex routing, continuation checks, limits, privacy, installation, and validation.
 - [Clarity reviewer](clarity-reviewer.md) — read-only code reviews for concrete simplifications.
 - [Goldfish reviewer](goldfish-reviewer.md) — parallel reviews of a saved document, with context, tool, and delegation limits.
