@@ -46,7 +46,7 @@ type Usage = {
 type SessionStats = {
 	cost: number;
 	turns: number;
-	compactions: number;
+	contextEdits: number;
 };
 
 type TodoTask = {
@@ -129,7 +129,7 @@ type SidebarState = {
 const EMPTY_STATS: SessionStats = {
 	cost: 0,
 	turns: 0,
-	compactions: 0,
+	contextEdits: 0,
 };
 
 function number(value: unknown): number {
@@ -183,11 +183,12 @@ function computeSessionStats(entries: readonly unknown[]): SessionStats {
 	for (const raw of entries) {
 		const entry = raw as {
 			type?: string;
+			customType?: string;
 			usage?: Usage;
 			message?: { role?: string; toolCallId?: string; usage?: Usage };
 		};
 		if (entry.type === "usage" && entry.usage) addUsage(stats, entry.usage);
-		if (entry.type === "compaction") stats.compactions++;
+		if (entry.type === "custom" && entry.customType === "pi-freehand-context-edit") stats.contextEdits++;
 		if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
 			addUsage(stats, entry.usage);
 			continue;
@@ -913,7 +914,7 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 		...titleLines.map((line) => theme.fg("text", theme.bold(line))),
 		...row("model", theme.fg("accent", sanitizePlainText(modelLine))),
 		...row("cwd", theme.fg("dim", truncatePath(sanitizePlainText(collapseHome(state.ctx?.cwd ?? "")), width - 6) || "—")),
-		...row("🧹 compactions", theme.fg("text", String(state.stats.compactions)), 15),
+		...row("📝 ctx edits", theme.fg("text", String(state.stats.contextEdits)), 15),
 		...row("🔄 turns", theme.fg("text", String(state.stats.turns)), 15),
 		...row("💰 cost", theme.fg("text", `$${(state.stats.cost + [...state.subagentRuns.values()].reduce((sum, run) => sum + run.cost, 0)).toFixed(3)}`), 15),
 		"",

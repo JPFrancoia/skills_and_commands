@@ -52,6 +52,68 @@ function harness(manager = sdk.SessionManager.inMemory(process.cwd())) {
 	};
 	return { manager, ctx, emit, read, system, edit, path, warnings, request, finish };
 }
+const contextEdits = (manager: any) => manager.getBranch().filter((entry: any) => entry.type === "custom" && entry.customType === "pi-freehand-context-edit").length;
+const counted = harness();
+try {
+	counted.manager.appendMessage(head as any);
+	counted.emit("session_start");
+	counted.request();
+	const beforeEdits = counted.manager.getLeafId()!;
+	counted.edit(counted.read(), counted.system());
+	counted.request();
+	counted.finish();
+	assert.equal(contextEdits(counted.manager), 0, "rewriting unchanged context does not count");
+	writeFileSync(counted.path, "{");
+	counted.request();
+	counted.finish();
+	assert.equal(contextEdits(counted.manager), 0, "invalid edits do not count");
+
+	counted.edit([user("accepted checkpoint")]);
+	counted.request();
+	assert.equal(contextEdits(counted.manager), 0, "a pending edit is not yet accepted");
+	counted.finish();
+	counted.request();
+	counted.finish();
+	assert.equal(contextEdits(counted.manager), 1, "unchanged turns do not count again");
+
+	counted.edit([user("pending after timeout")]);
+	counted.request();
+	counted.finish({ ...answer("", "error"), errorMessage: "network timeout" } as any);
+	assert.equal(contextEdits(counted.manager), 1);
+	counted.emit("session_shutdown", { reason: "reload" });
+	const resumed = harness(counted.manager);
+	resumed.emit("session_start", { reason: "reload" });
+	resumed.request();
+	resumed.finish(answer("", "aborted"));
+	assert.equal(contextEdits(counted.manager), 1, "aborted replies leave the edit pending");
+	resumed.request();
+	resumed.finish();
+	assert.equal(contextEdits(counted.manager), 2, "a saved pending edit counts once when accepted");
+
+	resumed.edit([user("rejected checkpoint")]);
+	resumed.request();
+	resumed.emit("after_provider_response", { status: 400 });
+	resumed.finish({ ...answer("", "error"), errorMessage: "400 Invalid input content" } as any);
+	assert.equal(contextEdits(counted.manager), 2, "provider rejection does not count");
+	resumed.request();
+	resumed.edit(resumed.read(), "System-only edit");
+	resumed.request();
+	resumed.finish(answer("truncated reply", "length"));
+	assert.equal(contextEdits(counted.manager), 3, "a length-limited reply still confirms acceptance of the system-only edit");
+	const afterEdits = counted.manager.getLeafId()!;
+	counted.manager.branch(beforeEdits);
+	resumed.emit("session_tree");
+	resumed.request();
+	assert.equal(contextEdits(counted.manager), 0, "abandoned edits do not count on another branch");
+	counted.manager.branch(afterEdits);
+	resumed.emit("session_tree");
+	resumed.emit("session_compact");
+	resumed.request();
+	assert.equal(contextEdits(counted.manager), 3, "manual compaction keeps the branch's edit history");
+} finally {
+	rmSync(counted.path, { force: true });
+}
+
 const h = harness();
 try {
 	h.manager.appendMessage(head as any);
@@ -317,6 +379,8 @@ try {
 	await session.setModel(selected);
 	await session.prompt("original user query");
 	assert.equal(requests.length, 2);
+	assert.equal(contextEdits(session.sessionManager), 1, "the real request path records one accepted edit");
+	assert.ok(!JSON.stringify(requests).includes("pi-freehand-context-edit"), "counter records never enter model context");
 	assert.ok(!ai.getCurrentSystemPrompt(requests[0] as any).includes("Forced extension prompt"));
 	assert.ok(JSON.stringify(requests[0]).includes("Forced extension prompt"));
 	assert.equal(ai.getCurrentSystemPrompt(requests[1] as any), "Synthetic edited system");
@@ -327,6 +391,7 @@ try {
 	assert.ok(requests[1].some((message: any) => message.role === "toolResult" && message.toolCallId === "edit-1"));
 	assert.equal(ai.getCurrentTools(requests[1] as any).some((tool: any) => tool.name === "edit_context"), true);
 	await session.reload();
+	assert.equal(contextEdits(session.sessionManager), 1, "reload retains the edit count");
 	writeFileSync(join(cwd, "AGENTS.md"), "CHANGED SAFETY SOURCE");
 	await session.prompt("after reload");
 	assert.ok(!JSON.stringify(requests.at(-1)).includes("original user query"));
@@ -348,6 +413,7 @@ try {
 	assert.ok(JSON.stringify(requests.at(-1)).includes("retain this new request"));
 	assert.equal(ai.getCurrentSystemPrompt(requests.at(-1) as any), "Synthetic edited system");
 	assert.equal(session.sessionManager.getBranch().filter((entry: any) => entry.type === "compaction" || entry.type === "context_edit").length, 0);
+	assert.equal(contextEdits(session.sessionManager), 1, "rollback does not add an accepted edit");
 	assert.deepEqual(errors, []);
 
 	// Manual compaction stays available and rebuilds the editor on Pi's summary.
@@ -356,6 +422,7 @@ try {
 	await session.prompt("after manual compact");
 	assert.ok(JSON.stringify(requests.at(-1)).includes("Synthetic manual summary"));
 	assert.equal(session.sessionManager.getBranch().filter((entry: any) => entry.type === "compaction").length, 1);
+	assert.equal(contextEdits(session.sessionManager), 1);
 
 	// A new process restores system edits and omissions from the saved session.
 	writeFileSync(sdkPath!, JSON.stringify({ system: "Saved system", items: [user("saved checkpoint")] }));
@@ -369,6 +436,7 @@ try {
 		await session.setModel(session.modelRuntime.getModel(model.provider, model.id));
 		forkPath = join(tmpdir(), "pi-freehand", `${manager.getSessionId()}.json`);
 		await session.prompt("continue from saved context");
+		assert.equal(contextEdits(session.sessionManager), 2, "resume and fork retain accepted edit history");
 		assert.ok(JSON.stringify(requests.at(-1)).includes("saved checkpoint"));
 		assert.equal(ai.getCurrentSystemPrompt(requests.at(-1) as any), "Saved system");
 		assert.ok(!JSON.stringify(requests.at(-1)).includes("Forced extension prompt"));

@@ -34,7 +34,15 @@ async function main(): Promise<void> {
 		{ type: "compaction" },
 		{ type: "message", message: { role: "assistant", usage: { input: 20, output: 5, cacheRead: 10, cacheWrite: 0, cost: { total: 0.2 } } } },
 	]);
-	assert.deepEqual(stats, { turns: 2, compactions: 2, cost: 0.35000000000000003 });
+	assert.deepEqual(stats, { turns: 2, contextEdits: 0, cost: 0.35000000000000003 });
+	assert.equal(__test__.computeSessionStats([
+		{ type: "custom", customType: "pi-freehand-context-edit", data: {} },
+		{ type: "custom", customType: "freehand-transcript-v1", data: { pending: true } },
+		{ type: "custom", customType: "freehand-transcript-v1", data: { pending: false } },
+		{ type: "custom_message", customType: "pi-freehand-context-edit" },
+		{ type: "compaction" },
+		{ type: "custom", customType: "pi-freehand-context-edit", data: {} },
+	]).contextEdits, 2, "only accepted-edit markers count, not snapshots or manual compaction");
 
 	const childResult = { type: "message", message: {
 		role: "toolResult", toolName: "subagent", toolCallId: "child-call",
@@ -403,7 +411,7 @@ async function main(): Promise<void> {
 		enabled: true,
 		width: 48,
 		thinkingLevel: "high",
-		stats: { cost: 0, turns: 0, compactions: 2 },
+		stats: { cost: 0, turns: 0, contextEdits: 2 },
 		mainAgent: { durationMs: 0, cost: 0 },
 		todos: [],
 		gitRepos: [],
@@ -473,14 +481,14 @@ async function main(): Promise<void> {
 	assert.equal(render().filter((line) => /[█░]/.test(line)).length, 2);
 	assert.match(plain(), /quota +░{14} +—/);
 	assert.match(plain(), /ctx +█{11}▋░{2} +83\.0% • 83k \/ 100k/);
-	assert.match(plain(), /cwd[^\n]*\n🧹 compactions +2\n🔄 turns +0\n💰 cost +\$0\.000\n\nctx/);
+	assert.match(plain(), /cwd[^\n]*\n📝 ctx edits +2\n🔄 turns +0\n💰 cost +\$0\.000\n\nctx/);
 	assert.match(plain(), /ctx[^\n]*\n\nquota/);
 	state.context = { tokens: 18_000, contextWindow: 500_000, percent: 3.7 };
 	assert.match(plain(), /ctx +▌░{13} +3\.7% • 18k \/ 500k/);
 	state.context = { tokens: 83_000, contextWindow: 100_000, percent: 83 };
 	assert.match(plain(), /AGENTS[^\n]*\n● Main agent\nStopped · 0s · \$0\.0000/);
 	const screenshotCosts = [0.0270, 0.1570, 7.3369, 0.5997, 0.7161, 0.0744, 0.0038];
-	assert.match(__test__.renderSidebar({ ...state, stats: { cost: 31.2202, turns: 471, compactions: 4 },
+	assert.match(__test__.renderSidebar({ ...state, stats: { cost: 31.2202, turns: 471, contextEdits: 4 },
 		mainAgent: { durationMs: 0, cost: 31.2202 }, subagentRuns: new Map(screenshotCosts.map((cost, index) => [String(index), { key: String(index), agent: `child-${index}`, running: false, durationMs: 0, cost }])),
 	} as never, theme as never, new Map(), 53, 100).join("\n"), /💰 cost +\$40\.135/, "the screenshot values now include reported child spending");
 	assert.doesNotMatch(plain(), /SUBAGENTS|ACTIVITY|No tasks or agents yet|TASKS 0\/0|none used|no todos/);
@@ -552,7 +560,7 @@ async function main(): Promise<void> {
 		assert.doesNotMatch(render(53, 100, new Map([["pi-quotas-usage", `7d:96% left ${cap}`]])).join("\n"), /cap:|OK/);
 	}
 	assert.match(render(53, 100, new Map([["pi-quotas-usage", "7d:96% left cap:REACHED !"]])).join("\n"), /cap:REACHED !/);
-	const metricLines = render().filter((line) => /🧹|🔄|💰/.test(line));
+	const metricLines = render().filter((line) => /📝|🔄|💰/.test(line));
 	assert.equal(metricLines.length, 3);
 	assert.deepEqual(metricLines.map((line) => visibleWidth(line.slice(0, line.search(/[02$]/)))), [17, 17, 17]);
 	assert.equal(quotaOutput.split("\n").filter((line) => /[█░]/.test(line)).length, 2);
@@ -679,7 +687,7 @@ async function main(): Promise<void> {
 			}
 		}
 	}
-	assert.match(plainLines(render(20)), /🧹 compactions +2\n🔄 turns +0\n💰 cost +\$\n0\n\.\n4\n6\n6/);
+	assert.match(plainLines(render(20)), /📝 ctx edits +2\n🔄 turns +0\n💰 cost +\$\n0\n\.\n4\n6\n6/);
 	assert.match(render(40, 30, statuses).join("\n"), /… \d+ more/);
 	state.context = { tokens: null, contextWindow: 100_000, percent: null };
 	assert.match(plain(), /ctx +░{14} +— • \? \/ 100k/);
@@ -797,6 +805,23 @@ async function main(): Promise<void> {
 					assert.ok(calls.includes("git"));
 					assert.ok(calls.every((bin) => bin === "git"));
 					assert.match(lastFrame(), /not a git repository/);
+					assert.match(lastFrame(), /📝 ctx edits +0/);
+					entries.push({ type: "custom", customType: "pi-freehand-context-edit", data: {} });
+					await handlers.get("message_end")!({ message: { role: "assistant" } }, ctx);
+					assert.match(lastFrame(), /📝 ctx edits +1/, "the count updates during a running conversation");
+					entries.push({ type: "custom", customType: "pi-freehand-context-edit", data: {} });
+					await handlers.get("session_start")!({}, ctx);
+					assert.match(lastFrame(), /📝 ctx edits +2/, "reload replays accepted edits");
+					await handlers.get("session_compact")!({}, ctx);
+					assert.match(lastFrame(), /📝 ctx edits +2/, "manual compaction retains accepted edits");
+					branch = [];
+					await handlers.get("session_tree")!({}, ctx);
+					assert.match(lastFrame(), /📝 ctx edits +0/, "tree selection counts only the active branch");
+					branch = entries;
+					await handlers.get("session_tree")!({}, ctx);
+					assert.match(lastFrame(), /📝 ctx edits +2/);
+					entries.length = 0;
+					await handlers.get("session_start")!({}, ctx);
 					const realNow = Date.now;
 					let clock = 0;
 					const runtimeEntries = () => entries.filter((entry) => entry.customType === "pi-sidebar-main-agent-runtime");

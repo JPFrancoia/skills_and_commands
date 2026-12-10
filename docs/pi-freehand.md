@@ -8,6 +8,7 @@ Load the extension like any other Pi package. It needs no launcher. See [Pi Free
 
 - **System prompt.** The extension replaces Pi's default system prompt with the text in `extensions/pi-freehand/SYSTEM.md`. That file has three placeholders: `{context_file}`, `{session_file}`, and `{bash_timeout}`. The extension fills them in for each session.
 - **Editable context.** The extension writes the full model context to `<temp dir>/pi-freehand/<session id>.json` after each turn. The file contains `{"system":"...","items":[...]}`. When the model edits the file, the next request uses the edited version. The original session history stays unchanged.
+- **Accepted edit markers.** After a non-error, non-aborted assistant response, the extension adds a `pi-freehand-context-edit` session entry when a context edit is pending. It first saves the cleared pending state. One accepted replacement adds one marker, regardless of how many times the extension writes the file. Invalid, no-op, and provider-rejected edits do not add markers. A timeout or abort leaves the edit pending. A later successful response accepts the pending edit. A length response accepts it, as in existing Freehand behavior. These markers do not enter the model context or prompt.
 - **Support messages.** Project instructions, the skills list, extension prompt text, and an environment section (date, operating system, shell) go into editable user messages at the start of the context. Pi adds each section once.
 - **Compact skills list.** The skills section has one line for each skill: the name, the first sentence of the description, and the path.
 - **Meter.** After each turn with tool calls, the extension adds one hidden line with the turn number, the real context size, tokens, cost, and elapsed time.
@@ -26,7 +27,7 @@ The extension checks each edit before it uses it:
 
 If an edit is not valid, the extension keeps the previous context and shows a warning. If the provider rejects the input after an edit, the extension restores the last accepted context for the next request. It does not retry the request.
 
-The extension saves its state in `freehand-transcript-v1` custom session records. Resume, reload, fork, and branch selection restore the edited context.
+The extension saves its state in `freehand-transcript-v1` custom session records. Resume, reload, fork, and branch selection restore the edited context. Accepted edit markers follow session history and the active branch. Manual compaction retains earlier markers. Edits made before marker support do not count retroactively.
 
 ## Change the system prompt
 

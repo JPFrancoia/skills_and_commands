@@ -13,7 +13,7 @@ pi remove "$PWD/extensions/pi-compaction-count"
 
 These commands update the global package list in `~/.pi/agent/settings.json`. New Pi sessions load the sidebar without `-e`. Run `/reload` in each existing session.
 
-The sidebar keeps its own 🧹 compactions row. Removing `pi-compaction-count` prevents a duplicate extension indicator in Conversation. It does not disable automatic compaction.
+The sidebar counts accepted Freehand context edits on the active branch. Removing `pi-compaction-count` prevents a duplicate extension indicator in Conversation. It does not disable automatic compaction.
 
 To disable the sidebar globally, run this command from the repository root, then reload existing sessions:
 
@@ -26,7 +26,7 @@ pi remove "$PWD/extensions/pi-sidebar"
 ## Displayed data
 
 - conversation name, with the first user message as fallback;
-- model, thinking level, cwd, context use, conversation compaction count, turns, and cost;
+- model, thinking level, cwd, context use, accepted context edits on the active branch, turns, and cost;
 - one quota bar, with weekly Codex headroom or the tightest remaining percentage from quota statuses;
 - main-agent runtime and cost, plus foreground children and detached async children from the active session;
 - `rpiv-todo` tasks from the active session branch;
@@ -43,8 +43,10 @@ The sidebar uses Pi's active theme, with side padding and compact section divide
 - The Conversation section uses compact rows without a surrounding frame.
 - Long titles wrap onto two lines before truncation. Long model and quota lines wrap within the available width.
 - The model row uses the footer format: `(jev) auto • high → gpt-6-astra • high`.
-- 🧹 compactions, 🔄 turns, and 💰 cost appear directly below the working directory with aligned values.
+- 📝 ctx edits, 🔄 turns, and 💰 cost appear directly below the working directory with aligned values.
 - The `ctx` and `quota` bars each have a blank line above them. Extension status values follow the quota details.
+
+The context-edit count includes accepted Freehand replacements, not individual disk writes. Invalid, no-op, and provider-rejected edits do not count. The sidebar counts markers on the active branch. Reload, resume, fork, and tree navigation follow session history. Manual compaction retains earlier branch markers. An edit made before this feature does not count retroactively. Compaction usage still contributes to conversation cost.
 
 The bars use 14 cells when space permits. Partial blocks show small percentages instead of rounding them to an empty bar. Context shows the percentage used and token counts. Quota shows the percentage remaining.
 

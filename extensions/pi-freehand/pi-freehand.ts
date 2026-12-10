@@ -297,11 +297,16 @@ export default function (pi: ExtensionAPI) {
 				write(ctx);
 			}
 		} else if (event.message.stopReason !== "aborted") {
-			if (state.pending) dirty = true;
+			const acceptedEdit = state.pending;
+			if (acceptedEdit) dirty = true;
 			state.pending = false;
 			state.lastGood = clone(state.items);
 			state.lastGoodSystem = state.system;
 			state.lastGoodSystemDefault = state.systemDefault;
+			if (acceptedEdit) {
+				persist();
+				pi.appendEntry("pi-freehand-context-edit", {});
+			}
 		}
 	});
 	pi.on("context_with_system", (event, ctx) => {
