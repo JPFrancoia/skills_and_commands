@@ -921,16 +921,15 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 		...meter("ctx", usage?.percent, theme.fg("text", contextText), true),
 	];
 	if (!usage) lines.push(...row("", theme.fg("dim", "Waiting for context usage")));
-	lines.push("", ...meter("quota", remaining, quota ? theme.fg("text", `${theme.bold(`${Math.round(quota.remaining)}% left`)} • Codex 7d`) : usageStatus || theme.fg("dim", "—")));
-	if (quota?.resetAt !== undefined) {
-		lines.push(...row("", theme.fg("dim", `Resets in ${formatQuotaReset(quota.resetAt)}`)));
-	} else if (codex && remaining === undefined) {
+	const quotaText = usageStatus || (quota
+		? theme.fg("text", `7d: ${theme.bold(`${Math.round(quota.remaining)}% left`)}${quota.resetAt === undefined ? "" : ` (in ${formatQuotaReset(quota.resetAt)})`}`)
+		: theme.fg("dim", "—"));
+	lines.push("", ...meter("quota", remaining, quotaText));
+	if (codex && remaining === undefined) {
 		lines.push(...row("", theme.fg("warning", quota === undefined ? "Loading account quota…" : "Account quota unavailable")));
 	}
-	for (const key of QUOTA_STATUS_KEYS) {
-		const text = key === "pi-quotas-usage" ? usageStatus : cleanStatusText(statuses.get(key) ?? "");
-		if (text && (key !== "pi-quotas-usage" || quota)) lines.push(...row("", text));
-	}
+	const tokenStatus = cleanStatusText(statuses.get("pi-quotas-token-status") ?? "");
+	if (tokenStatus) lines.push(...row("", tokenStatus));
 	lines.push(...extensionItems(theme, statuses, width));
 	const deployLock = sanitizePlainText(statuses.get("sundae-deploy-lock") ?? "");
 	if (deployLock) lines.push(...wrapTextWithAnsi(deployLock, width).map((line) => theme.fg("warning", line)));

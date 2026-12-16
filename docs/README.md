@@ -4,6 +4,7 @@
 - [Background Git commands](background-git-commands.md) — `/m` and `/pr` target selection and staged-change workflows.
 - [Custom Pi sidebar](pi-sidebar.md) — installation, displayed data, commands, REPOS request counts, Git discovery, and troubleshooting.
 - [Pi voice](pi-voice.md) — voice dictation with Gemini 3.5 Transcribe, keys, configuration, installation, and validation.
+- [Pi Persistent](pi-persistent.md) — Codex-style Astra autonomy, rolling or fixed time budgets, steering and cancellation.
 - [Pi autonomous work](pi-autonomous.md) — authorized session, Bean, and prompt work; time limits, safety, installation, and verification.
 - [Pi recap](pi-recap.md) — three-line recap behavior, model configuration, privacy, installation, and validation.
 - [Pi work summary](pi-work-summary.md) — grouped tool activity, elapsed time, model settings, privacy, installation, and validation.

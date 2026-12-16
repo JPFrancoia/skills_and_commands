@@ -2,8 +2,6 @@
 name: goldfish-implementation-readiness
 description: Checks implementation plans for unresolved design choices, affected files, compatibility steps, and concrete verification.
 tools: read, grep, find, ls
-model: openai-codex/gpt-6.1-sol
-thinking: medium
 excludeTools: contact_supervisor
 systemPromptMode: replace
 inheritProjectContext: false

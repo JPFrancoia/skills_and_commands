@@ -1,0 +1,9 @@
+persistent.md adapts the GPT-6.3 Astra persistent instructions and turn budget
+from OpenAI Codex rust-v0.177.4, under Apache-2.0 (see LICENSE.codex):
+https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/models-manager/models.json
+
+Changes: Pi clock, sleep and communication tools; local permission and stopping
+boundaries; optional fixed time limit instead of a rolling budget.
+
+OpenAI Codex
+Copyright 2025 OpenAI

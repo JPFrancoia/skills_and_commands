@@ -12,7 +12,7 @@ After this setup, Pi has these properties:
 - The model sees only the tools in the [tool list](#tools).
 - The model edits its own context. Automatic compaction does not run.
 - The global `AGENTS.md` holds only short personal rules.
-- No extension adds text to the end of each request, so the prompt cache works.
+- In ordinary mode, no extension adds a temporary reminder to the end of each request.
 
 ## Requirements
 
@@ -41,6 +41,7 @@ A package is a Pi extension, skill set, or both. Set `packages` in `~/.pi/agent/
   "npm:@juicesharp/rpiv-ask-user-question",
   "git:github.com/nicobailon/pi-subagents",
   "<repo>/extensions/pi-freehand",
+  "<repo>/extensions/pi-persistent",
   "<repo>/extensions/pi-dream",
   "<repo>/extensions/pi-work-summary",
   "<repo>/extensions/pi-session-auto-rename",
@@ -57,6 +58,8 @@ A package is a Pi extension, skill set, or both. Set `packages` in `~/.pi/agent/
   "<repo>/extensions/pi-jev-router"
 ]
 ```
+
+[Pi Persistent](pi-persistent.md) is optional and off by default. On `openai-codex/gpt-6.3-astra`, `/persistent` enables a rolling budget, or `/persistent 8h` sets a fixed maximum per task. It preserves earlier time reminders at their original positions during a tool loop.
 
 Add these local packages only if they exist on the machine:
 
@@ -82,8 +85,15 @@ Set these keys in `~/.pi/agent/settings.json`. Keep your provider, model, and ot
 "defaultTools": ["bash", "codemode"],
 "defaultThinkingLevel": "high",
 "skills": ["<repo>/skills"],
-"subagents": { "agentScanDirs": ["<repo>/agents/pi"] }
+"subagents": {
+  "agentScanDirs": ["<repo>/agents/pi"],
+  "defaultModel": "openai-codex/gpt-6.2-sol"
+}
 ```
+
+The subagent model is a fallback, not a role-to-model rule. Use an available model ID from `pi --list-models` if this provider or model is unavailable. Remove role-specific `model` and `thinking` fields from `subagents.agentOverrides`; preserve other override fields and operator restrictions. The custom agents in this repository do not pin models or thinking levels.
+
+The parent can select a model and thinking level for each launch with `model: "provider/id:level"`. Without a model choice, agents without their own model use `subagents.defaultModel`. Bundled agents retain their package thinking defaults unless the caller overrides them. Project settings can override user settings. See [Local Pi resources](local-resources.md#subagent-selection).
 
 Remove the `observational-memory` key if it exists.
 
@@ -114,6 +124,7 @@ After steps 2 to 4, the model sees these tools:
 | `codemode` | Pi | Scripts that call other tools, for example MCP tools such as Slack. |
 | `web_search`, `fetch_content`, `get_search_content`, `source_check` | `pi-web-access` | Web research. |
 | `subagent` and its helper tools | `pi-subagents` | Child agents. |
+| `persistent_clock`, `persistent_sleep` | `pi-persistent` | Read the deadline and wait for external events. Only active in Persistent mode. |
 | `dream_note` | `pi-dream` | Proposed memory facts. |
 | `ask_user_question` | `rpiv-ask-user-question` | Structured questions. |
 | `tool_search` | Pi | Finds tools that are not declared at the start. |
@@ -153,7 +164,7 @@ When you add a page, update the `docs/README.md` index. If `docs/` does not exis
 - After task work is merged, remove its temporary files, worktrees, and task branches. Keep unmerged work and application data.
 ```
 
-This file has no rules for writing style, verification, delegation, or existing patterns. The freehand system prompt leaves those choices to the model.
+This file leaves writing style, verification, delegation strategy, and existing-pattern choices to the model.
 
 ## System prompt
 

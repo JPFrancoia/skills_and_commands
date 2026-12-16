@@ -88,7 +88,7 @@ Each task appears on one line with its status, subject, and active label when pr
 
 ## Weekly Codex quota
 
-For direct Codex selections, the quota bar shows the weekly account percentage remaining, not usage attributed to the current conversation. Its percentage appears beside the bar. A separate line shows `Resets in Xd`, or `Resets in Xh` for less than one day. Session metrics appear before both bars.
+For direct Codex selections, the quota bar shows the weekly account percentage remaining, not usage attributed to the current conversation. The detailed `pi-quotas-usage` status appears once beside the bar, for example `7d: 100% left (in 6d20h53m)`. There is no duplicate `Codex 7d` label or separate reset line. Without a quota status, the account value supplies a compact `7d: 83% left (in 6d)` fallback; the reset is omitted when unknown. Session metrics appear before both bars.
 
 The extension resolves the current Codex OAuth token through Pi and queries OpenAI's account-usage endpoint. It refreshes at session start, after completed agent runs, on Codex model selection, and on `/sidebar refresh`. Tokens and responses remain in memory and are never logged or persisted. Pending requests show `Loading account quota…`. Authentication, request, or response failures show `Account quota unavailable`.
 

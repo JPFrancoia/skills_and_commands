@@ -65,6 +65,26 @@ The installed `pi-subagents` extension supports `subagents.agentScanDirs`. Add t
 
 Preserve all existing keys in that object. Paths can start with `~` or use an absolute path.
 
+## Subagent selection
+
+The custom definitions in `agents/pi/` specify roles, tools, and context controls, but no model or thinking pins. The parent chooses whether to delegate and which role, model, and thinking level fit each task.
+
+Use `subagent_agents` to inspect available roles and `pi --list-models` to list available model IDs. Pass an exact model ID and an optional thinking suffix for one launch:
+
+```js
+subagent({
+  agent: "docs-maintainer",
+  model: "openai-codex/gpt-6.2-sol:medium",
+  task: "Update the assigned documentation from the supplied diff."
+})
+```
+
+Use an ID available on your machine. A per-run model choice wins over role defaults. If omitted, the custom agent uses `subagents.defaultModel`, or the parent model when no fallback is set. The Freehand setup uses `openai-codex/gpt-6.2-sol` as its fallback. Thinking follows the runtime defaults unless explicitly selected. Bundled agents can supply their own thinking defaults; a launch suffix overrides them.
+
+To adopt this setup, remove only role-specific `model` and `thinking` fields from `subagents.agentOverrides`. Preserve tool, permission, provider, spending, and other restrictions. Project settings and other agent packages can still define defaults. Removing defaults does not enforce an explicit choice on every launch.
+
+Reload open sessions after changing agent files, global instructions, or settings. No custom router or dependency patch is required.
+
 ## Run extension tests
 
 Use the host `jiti` loader and aliases for Pi's import-only ESM packages. From the repository root, run:

@@ -2,8 +2,6 @@
 name: docs-maintainer
 description: Updates documentation, named plan steps and status, and named Beans issues from evidence or accepted decisions.
 tools: read, grep, find, ls, bash, edit, write
-model: openai-codex/gpt-6-luna
-thinking: medium
 systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: true
