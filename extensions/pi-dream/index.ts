@@ -68,6 +68,7 @@ type JobManifest = {
   createdAt: string;
   model: string;
   orchestratorModel?: string;
+  orchestratorThinking?: string;
   concurrency: number;
   memoryRoot: string;
   candidateRoot: string;
@@ -314,6 +315,17 @@ function selectModel(pi: ExtensionAPI, ctx: ExtensionContext, role: "workerModel
   return null;
 }
 
+function selectOrchestratorThinking(pi: ExtensionAPI): string {
+  const settings = pi.getSettings() as { dream?: { orchestratorThinking?: unknown } };
+  const level = settings.dream?.orchestratorThinking;
+  if (level === undefined) return "high";
+  const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  if (typeof level !== "string" || !levels.includes(level)) {
+    throw new Error(`Set dream.orchestratorThinking to one of these levels: ${levels.join(", ")}.`);
+  }
+  return level;
+}
+
 // Worker runs use --no-extensions, so providers from extensions must load explicitly.
 function workerExtensions(pi: ExtensionAPI): string[] {
   const value = (pi.getSettings() as { dream?: { extensions?: unknown } }).dream?.extensions;
@@ -437,11 +449,12 @@ async function startCheck(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
   if (!model) return notify(ctx, "Set dream.orchestratorModel or dream.model to a concrete provider/model value.", "error");
   if (!ctx.hasUI) return notify(ctx, "Pi Dream needs an interactive confirmation.", "error");
   const home = dreamHome();
+  const orchestratorThinking = selectOrchestratorThinking(pi);
   const sources = collectReviewSources(home, root, paths);
   const approved = await ctx.ui.confirm("Check Pi Dream memory?", [
     `Check ${all ? "all " : ""}${paths.length} accepted file(s): ${paths.join(", ")}.`,
     ...(all ? ["This check includes all projects. It can use more model tokens than a selected-file check."] : []),
-    `${sources.sessions.length} retained source session(s), possibly from several projects, and candidate memory will go to orchestrator model ${model}.`,
+    `${sources.sessions.length} retained source session(s), possibly from several projects, and candidate memory will go to orchestrator model ${model} (${orchestratorThinking} reasoning).`,
     "Only selected files can change. New sessions and pending notes will not be processed.",
     "Review the branch before you apply it. Missing sources do not prove that memory is wrong.",
     ...sources.warnings,
@@ -457,7 +470,7 @@ async function startCheck(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
     }
     atomicJson(join(jobDir, "sources.json"), sources);
     const manifest: JobManifest = {
-      version: 2, id, cwd: ctx.cwd, createdAt: new Date().toISOString(), model, orchestratorModel: model,
+      version: 2, id, cwd: ctx.cwd, createdAt: new Date().toISOString(), model, orchestratorModel: model, orchestratorThinking,
       concurrency: 1, memoryRoot: root, candidateRoot, jobDir,
       workerExtension: join(dirname(fileURLToPath(import.meta.url)), "worker-extension.ts"),
       extensions: workerExtensions(pi), sessionIds: [], noteIds: [], transcripts: [], reviewPaths: paths, base,
@@ -476,6 +489,7 @@ async function startDream(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
   await loadFormatter();
   const model = selectModel(pi, ctx, "workerModel");
   const orchestratorModel = selectModel(pi, ctx, "orchestratorModel");
+  const orchestratorThinking = selectOrchestratorThinking(pi);
   if (!model || !orchestratorModel) {
     notify(ctx, "Set dream.workerModel and dream.orchestratorModel, or their dream.model default, to concrete provider/model values.", "error");
     return;
@@ -506,7 +520,7 @@ async function startDream(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
     "Start Pi Dream?",
     [
       `${proposed.length} session(s) and ${proposedNotes.length} note(s) from ${folder} will go to worker model ${model}.`,
-      `Findings, source messages from selected sessions and notes, and candidate memory will go to orchestrator model ${orchestratorModel}.`,
+      `Findings, source messages from selected sessions and notes, and candidate memory will go to orchestrator model ${orchestratorModel} (${orchestratorThinking} reasoning).`,
       `Up to ${DEFAULT_CONCURRENCY} worker(s) will run at once.`,
     ].join("\n"),
   );
@@ -548,7 +562,7 @@ async function startDream(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
     const sourceHash = sourcesHash(readFileSync(join(jobDir, "sources.json"), "utf8"));
     const concurrency = Math.max(1, Math.min(DEFAULT_CONCURRENCY, transcripts.length));
     const manifest: JobManifest = {
-      version: 2, id, cwd: ctx.cwd, createdAt: new Date().toISOString(), model, orchestratorModel, concurrency,
+      version: 2, id, cwd: ctx.cwd, createdAt: new Date().toISOString(), model, orchestratorModel, orchestratorThinking, concurrency,
       memoryRoot: memoryRoot(), candidateRoot, jobDir,
       workerExtension: join(dirname(fileURLToPath(import.meta.url)), "worker-extension.ts"),
       extensions: workerExtensions(pi),
@@ -633,7 +647,7 @@ async function resumeDream(args: string, ctx: ExtensionContext): Promise<void> {
   const manifest = readJob<JobManifest>(dir, "manifest.json");
   const approved = await ctx.ui.confirm("Resume Pi Dream?", [
     `Resume job ${manifest.id} with worker model ${manifest.model}?`,
-    `Findings, retained source messages, and candidate memory will go to orchestrator model ${manifest.orchestratorModel ?? manifest.model}.`,
+    `Findings, retained source messages, and candidate memory will go to orchestrator model ${manifest.orchestratorModel ?? manifest.model} (${manifest.orchestratorThinking ?? "high"} reasoning).`,
     "The runner will keep valid completed sessions and send unfinished transcripts to the worker provider again.",
     manifest.reviewPaths?.length
       ? "The runner will validate and reuse saved review work in a separate candidate. Invalid saved work stops resume."

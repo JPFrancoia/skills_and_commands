@@ -803,7 +803,10 @@ try {
     process.env.PI_DREAM_HOME = roleHome;
     process.env.PI_DREAM_MEMORY_ROOT = roleMemory;
     process.env.PI_DREAM_PI_BIN = rolePi;
-    dreamSettings = { model: "default/model", workerModel: "pool/model", orchestratorModel: "other/orchestrator" };
+    dreamSettings = { model: "default/model", workerModel: "pool/model", orchestratorModel: "other/orchestrator",
+      orchestratorThinking: "invalid" };
+    await assert.rejects(commands.get("dream")!.handler("1", { ...modelContext, cwd: tempRoot, hasUI: true }), /dream.orchestratorThinking/);
+    dreamSettings.orchestratorThinking = "medium";
     SessionManager.list = async () => [{
       id: "role-session", path: join(tempRoot, "role-session.jsonl"), cwd: tempRoot,
       created: new Date(0), modified: new Date(0),
@@ -820,12 +823,13 @@ try {
       },
     } as unknown as ExtensionContext);
     assert.match(confirmation, /worker model pool\/model/);
-    assert.match(confirmation, /orchestrator model other\/orchestrator/);
+    assert.match(confirmation, /orchestrator model other\/orchestrator \(medium reasoning\)/);
     const [id] = readdirSync(join(roleHome, "jobs"));
     const dir = join(roleHome, "jobs", id);
     const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
     assert.equal(manifest.model, "pool/model");
     assert.equal(manifest.orchestratorModel, "other/orchestrator");
+    assert.equal(manifest.orchestratorThinking, "medium");
     const deadline = Date.now() + 5_000;
     let state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
     while (["queued", "running"].includes(state.status)) {
@@ -1729,7 +1733,7 @@ try {
   assert.match(resumeConfirmation, /worker model test\/model/);
   assert.match(resumeConfirmation, /orchestrator model test\/model/);
   writeFileSync(join(cancelledResume.jobDir, "manifest.json"), JSON.stringify({
-    ...cancelledResume, orchestratorModel: "other/orchestrator",
+    ...cancelledResume, orchestratorModel: "other/orchestrator", orchestratorThinking: "medium",
   }));
   await commands.get("dream-resume")!.handler(cancelledResume.id, {
     ...commandContext,
@@ -1739,7 +1743,7 @@ try {
     } },
   });
   assert.match(resumeConfirmation, /worker model test\/model/);
-  assert.match(resumeConfirmation, /orchestrator model other\/orchestrator/);
+  assert.match(resumeConfirmation, /orchestrator model other\/orchestrator \(medium reasoning\)/);
   assert.match(resumeConfirmation, /unfinished transcripts/);
   assert.equal(JSON.parse(readFileSync(join(cancelledResume.jobDir, "state.json"), "utf8")).status, "failed");
   await commands.get("dream-resume")!.handler(cancelledResume.id, { ...commandContext, hasUI: false });
@@ -2156,6 +2160,7 @@ try {
       ...modelContext, ...commandContext, ui: { ...commandContext.ui, confirm: async () => false },
     });
     assert.deepEqual(readdirSync(join(checkHome, "jobs")), ["history"]);
+    dreamSettings.orchestratorThinking = "medium";
     let checkConfirmation = "";
     await commands.get("dream-check")!.handler("@target.md unbacked.md target.md", {
       ...modelContext, ...commandContext, ui: { ...commandContext.ui, confirm: async (_title: string, text: string) => {
@@ -2163,6 +2168,8 @@ try {
         return true;
       } },
     });
+    delete dreamSettings.orchestratorThinking;
+    assert.match(checkConfirmation, /medium reasoning/);
     assert.match(checkConfirmation, /1 retained source session/);
     assert.match(checkConfirmation, /New sessions and pending notes will not be processed/);
     const id = readdirSync(join(checkHome, "jobs")).find((name) => name !== "history")!;
@@ -2170,6 +2177,7 @@ try {
     const ready = await waitForJob(dir);
     assert.equal(ready.status, "ready", ready.error);
     const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+    assert.equal(manifest.orchestratorThinking, "medium");
     assert.deepEqual(manifest.reviewPaths, ["target.md", "unbacked.md"]);
     assert.deepEqual(manifest.sessionIds, []);
     assert.deepEqual(manifest.noteIds, []);

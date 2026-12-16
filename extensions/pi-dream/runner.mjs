@@ -297,7 +297,7 @@ function workerName(index, sessionId) {
   return `${String(index).padStart(3, "0")}-${sessionId.replaceAll(/[^A-Za-z0-9._-]/g, "-")}`;
 }
 
-function workerArgs(manifest, tools = EXTRACT_TOOLS) {
+function workerArgs(manifest, tools = EXTRACT_TOOLS, phase = "extract") {
   return [
     "--print",
     "--mode",
@@ -315,9 +315,9 @@ function workerArgs(manifest, tools = EXTRACT_TOOLS) {
     "--tools",
     tools,
     "--model",
-    manifest.model,
+    phase === "consolidate" ? manifest.orchestratorModel ?? manifest.model : manifest.model,
     "--thinking",
-    "high",
+    phase === "consolidate" ? manifest.orchestratorThinking ?? "high" : "high",
   ];
 }
 
@@ -354,7 +354,7 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
   const errorLogPath = join(workerDir, "worker.error.log");
   appendFileSync(logPath, `${label}\n`, "utf8");
   writeFileSync(errorLogPath, "", "utf8");
-  const child = spawn(piBin, workerArgs(manifest, tools), {
+  const child = spawn(piBin, workerArgs(manifest, tools, phase), {
     cwd: manifest.candidateRoot,
     env: {
       ...process.env,
@@ -691,7 +691,7 @@ function candidateHash(root) {
 function consolidationInputHash(manifest, merged) {
   return hash(JSON.stringify({ findings: merged.findings, candidate: candidateHash(manifest.candidateRoot),
     base: manifest.base, model: manifest.orchestratorModel ?? manifest.model, cwd: manifest.cwd,
-    sourcesHash: manifest.sourcesHash, reviewPaths: manifest.reviewPaths }));
+    orchestratorThinking: manifest.orchestratorThinking, sourcesHash: manifest.sourcesHash, reviewPaths: manifest.reviewPaths }));
 }
 
 function latestReviewAttempt(manifest) {
@@ -794,7 +794,6 @@ function validatePartialAttempt(manifest, merged, attemptDir) {
 }
 
 async function consolidate(manifest, merged, options) {
-  manifest = { ...manifest, model: manifest.orchestratorModel ?? manifest.model };
   const dir = join(manifest.jobDir, "workers", "consolidate");
   mkdirSync(dir, { recursive: true });
   const resultPath = join(dir, "result.json");

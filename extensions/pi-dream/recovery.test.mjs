@@ -109,16 +109,18 @@ test("the total limit still stops endless useful output", async (t) => {
 });
 
 test("route worker and orchestrator models and keep legacy defaults", async (t) => {
-  for (const orchestratorModel of [undefined, "other/orchestrator"]) {
+  for (const [orchestratorModel, orchestratorThinking] of [
+    [undefined, undefined], ["other/orchestrator", undefined], ["other/orchestrator", "medium"],
+  ]) {
     const f = fixture(t, `if(phase==="extract"){${recordFinding}}
       const args=process.argv.slice(2);
-      appendFileSync(join(job,"models"),JSON.stringify({phase,model:args[args.indexOf("--model")+1]})+"\\n");
+      appendFileSync(join(job,"models"),JSON.stringify({phase,model:args[args.indexOf("--model")+1],thinking:args[args.indexOf("--thinking")+1]})+"\\n");
     `);
-    writeJson(f.manifestPath, { ...JSON.parse(readFileSync(f.manifestPath)), orchestratorModel });
+    writeJson(f.manifestPath, { ...JSON.parse(readFileSync(f.manifestPath)), orchestratorModel, orchestratorThinking });
     assert.equal((await f.run()).status, "ready");
     assert.deepEqual(readFileSync(join(f.jobDir, "models"), "utf8").trim().split("\n").map(JSON.parse), [
-      { phase: "extract", model: "test/model" },
-      { phase: "consolidate", model: orchestratorModel ?? "test/model" },
+      { phase: "extract", model: "test/model", thinking: "high" },
+      { phase: "consolidate", model: orchestratorModel ?? "test/model", thinking: orchestratorThinking ?? "high" },
     ]);
   }
 });
@@ -217,11 +219,13 @@ test("retry publication with recorded models and reject a changed orchestrator",
     assert.equal((await f.run()).status, "failed");
     rmSync(lock);
     const before = f.calls().length;
-    writeJson(f.manifestPath, { ...manifest, orchestratorModel: "changed/model" });
-    const changed = await f.run({ resume: true });
-    assert.equal(changed.status, "failed");
-    assert.match(changed.error, /Consolidation completion changed or is invalid/);
-    assert.equal(f.calls().length, before);
+    for (const change of [{ orchestratorModel: "changed/model" }, { orchestratorThinking: "medium" }]) {
+      writeJson(f.manifestPath, { ...manifest, ...change });
+      const changed = await f.run({ resume: true });
+      assert.equal(changed.status, "failed");
+      assert.match(changed.error, /Consolidation completion changed or is invalid/);
+      assert.equal(f.calls().length, before);
+    }
     writeJson(f.manifestPath, manifest);
     assert.equal((await f.run({ resume: true })).status, "ready");
     assert.equal(f.calls().length, before);

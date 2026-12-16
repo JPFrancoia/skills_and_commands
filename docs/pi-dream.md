@@ -234,11 +234,15 @@ Set `dream.workerModel` and `dream.orchestratorModel` in `~/.pi/agent/settings.j
 
 The worker model reads sessions and extracts findings. The orchestrator model reads findings and edits candidate memory. A new job manifest stores the worker model in `model` and the orchestrator model in the optional `orchestratorModel` field. Older jobs use `model` for both roles. A resumed job keeps its recorded models, even if you change the settings.
 
+`dream.orchestratorThinking` sets the reasoning level for consolidation and `/dream-check`. The default is `high`. Extraction and merge workers always request `high`. A resumed job uses its recorded level. Older jobs without a recorded level use `high`.
+
+This example uses Terra for extraction and Astra 6.3 with medium reasoning for orchestration:
+
 ```json
 "dream": {
-  "model": "my-provider/my-model",
-  "workerModel": "worker-provider/worker-model",
-  "orchestratorModel": "memory-provider/memory-model"
+  "workerModel": "openai-codex/gpt-6.1-terra",
+  "orchestratorModel": "openai-codex/gpt-6.3-astra",
+  "orchestratorThinking": "medium"
 }
 ```
 
