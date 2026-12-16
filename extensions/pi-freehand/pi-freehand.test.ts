@@ -26,6 +26,12 @@ for (const bad of [null, {}, [user("ok"), { role: "system", content: "replace to
 }
 const call = answer("", "toolUse", [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "true" } }]);
 const result = { role: "toolResult", toolCallId: "c1", toolName: "bash", content: [{ type: "text", text: "ok" }], timestamp: 0 };
+const codeCall = { type: "toolCall", id: "c2", name: "codemode", arguments: { code: "return 1" } };
+const codeResult = { ...result, toolCallId: codeCall.id, toolName: codeCall.name, isError: false };
+const mixed = (args: object) => answer("", "toolUse", [call.content[0], codeCall, { ...codeCall, id: "c3", arguments: args }]);
+const results = [{ ...result, isError: false }, codeResult, { ...codeResult, toolCallId: "c3" }];
+const validHistory = [mixed({ code: "return 2" }), ...results];
+const brokenHistory = [mixed({ summary: "private summary" }), ...results];
 assert.equal(__test__.validateItems([call, result], model).length, 2);
 for (const bad of [[call], [result, call], [{ role: "toolResult", content: [] }], [call, user("gap"), result], [call, result, call, result]]) assert.throws(() => __test__.validateItems(bad, model));
 assert.equal(__test__.inputRejected(400, "Invalid input content"), true);
@@ -37,7 +43,7 @@ function harness(manager = sdk.SessionManager.inMemory(process.cwd())) {
 	const handlers = new Map<string, Function>();
 	const warnings: string[] = [];
 	trial({ on: (name: string, fn: Function) => handlers.set(name, fn), appendEntry: (name: string, data: any) => manager.appendCustomEntry(name, data) } as any);
-	const ctx = { sessionManager: manager, model, ui: { notify: (text: string) => warnings.push(text) }, getContextUsage: () => ({ tokens: 999999, contextWindow: 64000, percent: 1500 }) } as any;
+	const ctx = { sessionManager: manager, model, abort: () => { ctx.aborted = true; }, ui: { notify: (text: string) => warnings.push(text) }, getContextUsage: () => ({ tokens: 999999, contextWindow: 64000, percent: 1500 }) } as any;
 	const emit = (name: string, event = {}) => handlers.get(name)?.(event, ctx);
 	const path = join(tmpdir(), "pi-freehand", `${manager.getSessionId()}.json`);
 	const read = () => JSON.parse(readFileSync(path, "utf8")).items;
@@ -53,6 +59,79 @@ function harness(manager = sdk.SessionManager.inMemory(process.cwd())) {
 	return { manager, ctx, emit, read, system, edit, path, warnings, request, finish };
 }
 const contextEdits = (manager: any) => manager.getBranch().filter((entry: any) => entry.type === "custom" && entry.customType === "pi-freehand-context-edit").length;
+const savedContext = (manager: any) => manager.getBranch().findLast((entry: any) => entry.customType === __test__.STATE).data;
+
+for (const version of [1, 2]) {
+	const h = harness();
+	try {
+		h.manager.appendMessage(head as any);
+		h.manager.appendMessage(user("removed raw history"));
+		const cursor = h.manager.getLeafId()!;
+		const system = version === 1 ? __test__.prompt(h.path, undefined) : "Accepted system";
+		h.manager.appendCustomEntry(__test__.STATE, { version, cursor, items: brokenHistory, lastGood: validHistory,
+			pending: true, support: { ...head.sections, environment: "already imported" },
+			...(version === 2 ? { system: "pending", systemDefault: true, lastGoodSystem: system, lastGoodSystemDefault: false } : {}) });
+		h.manager.appendMessage(user("after cursor"));
+		h.emit("session_start", { reason: "resume" });
+		const sent = h.request();
+		assert.deepEqual(sent.slice(1), [...validHistory, user("after cursor")]);
+		assert.equal(ai.getCurrentSystemPrompt(sent), system);
+		assert.deepEqual(h.read(), sent.slice(1));
+		assert.equal(h.system(), system);
+		const saved = savedContext(h.manager);
+		assert.equal(saved.version, 2);
+		assert.equal(saved.pending, false);
+		assert.equal(saved.systemDefault, version === 1);
+		assert.equal(saved.lastGoodSystemDefault, saved.systemDefault);
+		assert.equal(saved.lastGoodSystem, system);
+		assert.deepEqual(saved.items, saved.lastGood);
+		assert.deepEqual(saved.items, h.read());
+		assert.equal(h.warnings.length, 1);
+		assert.match(h.warnings[0], /Last accepted context restored.*Message 0: codemode/);
+		assert.ok(!h.warnings[0].includes("private summary"));
+		h.finish();
+		const recovered = h.manager.getLeafId()!;
+		const resumed = harness(h.manager);
+		resumed.emit("session_start");
+		assert.deepEqual(resumed.request().slice(1), [...saved.items, answer("answer")]);
+		assert.equal(contextEdits(h.manager), 0);
+		h.manager.branch(cursor);
+		resumed.emit("session_tree");
+		assert.ok(resumed.request().some((m: any) => m.content === "removed raw history"));
+		resumed.edit([user("other branch")]);
+		h.manager.branch(recovered);
+		resumed.emit("session_tree");
+		assert.deepEqual(resumed.request().slice(1), [...saved.items, answer("answer")]);
+		assert.deepEqual(resumed.warnings, []);
+	} finally {
+		rmSync(h.path, { force: true });
+	}
+}
+
+// A malformed call later in a mixed turn rejects the whole edit, not the new input.
+const live = harness();
+try {
+	live.manager.appendMessage(head as any);
+	for (const message of validHistory) live.manager.appendMessage(message as any);
+	live.emit("session_start");
+	const original = live.request();
+	const leaf = live.manager.getLeafId();
+	live.manager.appendMessage(user("new input"));
+	for (const args of [{ summary: "private summary" }, { code: null }, { code: 1 }, { code: {} }, { code: [] }]) {
+		live.edit([mixed(args), ...results], "Rejected system");
+		assert.deepEqual(live.request(), [...original, user("new input")]);
+		assert.equal(live.warnings.pop(), "Context edit rejected. Previous context kept. Message 0: codemode requires arguments.code to be a string.");
+		assert.equal(savedContext(live.manager).pending, false);
+		assert.equal(live.manager.getBranch().at(-1)?.parentId, leaf, "no candidate saved");
+	}
+	live.finish();
+	assert.equal(contextEdits(live.manager), 0);
+} finally {
+	rmSync(live.path, { force: true });
+}
+assert.doesNotThrow(() => __test__.validateItems([mixed({ code: "" }), ...results], model));
+assert.doesNotThrow(() => __test__.validateItems([answer("", "toolUse", [{ ...call.content[0], arguments: { summary: "old" } }]), result], model));
+
 const counted = harness();
 try {
 	counted.manager.appendMessage(head as any);
@@ -272,8 +351,13 @@ try {
 	const saved = (legacy.manager.getBranch().findLast((entry: any) => entry.customType === __test__.STATE) as any).data;
 	legacy.manager.appendCustomEntry(__test__.STATE, { ...saved, system: null });
 	resumed.emit("session_start", { reason: "reload" });
-	resumed.request();
+	assert.deepEqual(resumed.request(), [{ role: "system", content: "", timestamp: 0 }]);
+	assert.equal(resumed.ctx.aborted, true);
 	assert.ok(resumed.warnings.some((warning) => warning.includes("Cannot restore saved context")));
+	legacy.manager.branch(cursor!);
+	resumed.emit("session_tree");
+	assert.equal(resumed.emit("input"), undefined, "a valid branch unblocks requests");
+	assert.equal(ai.getCurrentSystemPrompt(resumed.request()), initialSystem);
 } finally {
 	rmSync(legacy.path, { force: true });
 }
@@ -430,17 +514,54 @@ try {
 	const saved = session.sessionFile;
 	await session.dispose(); session = undefined;
 	for (const manager of [sdk.SessionManager.open(saved), sdk.SessionManager.forkFrom(saved, cwd, join(directory, "forks"))]) {
+		const accepted = savedContext(manager);
+		manager.appendCustomEntry(__test__.STATE, { ...accepted, pending: true, system: "Broken system", items: brokenHistory,
+			lastGood: [...accepted.lastGood, ...validHistory] });
 		await loader.reload();
 		({ session } = await sdk.createAgentSession({ cwd, agentDir, settingsManager: settings, resourceLoader: loader, sessionManager: manager }));
 		await session.bindExtensions({ onError: (error: any) => errors.push(error) });
 		await session.setModel(session.modelRuntime.getModel(model.provider, model.id));
 		forkPath = join(tmpdir(), "pi-freehand", `${manager.getSessionId()}.json`);
+		const beforeResume = requests.length;
 		await session.prompt("continue from saved context");
+		assert.equal(requests.length, beforeResume + 1, "recovery does not retry");
+		const history = requests.at(-1)!;
+		const firstCall = history.findIndex(m => m.stopReason === "toolUse");
+		assert.deepEqual(history.slice(firstCall, firstCall + validHistory.length), validHistory);
+		assert.equal(JSON.stringify(requests.at(-1)).match(/continue from saved context/g)?.length, 1);
 		assert.equal(contextEdits(session.sessionManager), 2, "resume and fork retain accepted edit history");
 		assert.ok(JSON.stringify(requests.at(-1)).includes("saved checkpoint"));
 		assert.equal(ai.getCurrentSystemPrompt(requests.at(-1) as any), "Saved system");
 		assert.ok(!JSON.stringify(requests.at(-1)).includes("Forced extension prompt"));
 		assert.ok(!JSON.stringify(requests.at(-1)).includes("CHANGED SAFETY SOURCE"));
+
+		// Shorten a result, then replace only that pair with prose. Keep the sibling calls.
+		const edited = JSON.parse(readFileSync(forkPath, "utf8"));
+		const output = edited.items.find((m: any) => m.toolCallId === "c3");
+		output.content[0].text = "2";
+		writeFileSync(forkPath, JSON.stringify(edited));
+		await session.prompt("short result");
+		assert.deepEqual(requests.at(-1)!.find(m => m.toolCallId === "c3"), output);
+		assert.equal(contextEdits(manager), 3);
+		const next = JSON.parse(readFileSync(forkPath, "utf8"));
+		const turn = next.items.find((m: any) => m.stopReason === "toolUse");
+		assert.equal(turn.content.pop().id, "c3");
+		next.items[next.items.findIndex((m: any) => m.toolCallId === "c3")] = user("The second program returned 2.");
+		writeFileSync(forkPath, JSON.stringify(next));
+		await session.prompt("removed pair");
+		assert.deepEqual(requests.at(-1)!.slice(1, -1), next.items);
+		assert.equal(contextEdits(manager), 4);
+
+		// With no usable backup, even the raw session must not reach the provider.
+		manager.appendCustomEntry(__test__.STATE, { ...savedContext(manager), pending: true, items: brokenHistory, lastGood: brokenHistory });
+		await session.reload();
+		const beforeBlocked = requests.length;
+		await session.prompt("blocked input");
+		assert.equal(requests.length, beforeBlocked);
+		await session.sendCustomMessage({ customType: "test", content: "skip input", display: false }, { triggerTurn: true });
+		assert.equal(requests.length, beforeBlocked, "an extension can skip input, but not the abort");
+		assert.equal(savedContext(manager).pending, true);
+		assert.equal(contextEdits(manager), 4);
 		await session.dispose(); session = undefined;
 	}
 	assert.deepEqual(errors, []);

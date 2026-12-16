@@ -57,6 +57,8 @@ function validateItems(value: unknown, model: any): Message[] {
 				if (block.type === "toolCall" && message.role === "assistant") {
 					if (typeof block.id !== "string" || !block.id || used.has(block.id) ||
 						typeof block.name !== "string" || !block.name || !object(block.arguments)) fail("tool calls need unique IDs, names, and complete argument objects.");
+					// Pi replays codemode as a grammar tool, not a JSON function call.
+					if (block.name === "codemode" && typeof block.arguments.code !== "string") fail("codemode requires arguments.code to be a string.");
 					calls.set(block.id, block.name);
 					used.add(block.id);
 					continue;
@@ -157,6 +159,7 @@ function prompt(path: string, sessionFile: string | undefined): string {
 
 export default function (pi: ExtensionAPI) {
 	let state: State | undefined;
+	let restoreBlocked = false;
 	let written: string | undefined;
 	let status: number | undefined;
 	let tools: unknown[] = [];
@@ -192,8 +195,17 @@ export default function (pi: ExtensionAPI) {
 			written = text;
 		} catch (error: any) { notify(ctx, `Cannot save context file: ${error.message}`); }
 	};
+	const rollback = (target: State) => {
+		target.items = clone(target.lastGood);
+		target.system = target.lastGoodSystem;
+		target.systemDefault = target.lastGoodSystemDefault;
+		target.pending = false;
+		dirty = true;
+	};
 	const restore = (_event: unknown, ctx: ExtensionContext) => {
 		state = undefined;
+		restoreBlocked = false;
+		// Branch changes must not adopt the previous branch's temporary file.
 		written = undefined;
 		dirty = false;
 		notes = [];
@@ -202,20 +214,36 @@ export default function (pi: ExtensionAPI) {
 		if (!entry || entry.data?.reset) return;
 		try {
 			const data = entry.data;
+			// Old accepted records without default flags rebuild the prompt on fork, not the raw history.
+			const legacyDefaults = data?.version === 1 ||
+				(data?.pending === false && data.systemDefault === undefined && data.lastGoodSystemDefault === undefined);
+			const systemDefault = legacyDefaults || data?.systemDefault;
+			const lastGoodSystemDefault = legacyDefaults || data?.lastGoodSystemDefault;
 			if (![1, 2].includes(data?.version) || typeof data.pending !== "boolean" || !object(data.support) ||
 				!Object.values(data.support).every((value) => typeof value === "string") ||
-				(data.version === 2 && (typeof data.system !== "string" || typeof data.lastGoodSystem !== "string" ||
-					typeof data.systemDefault !== "boolean" || typeof data.lastGoodSystemDefault !== "boolean")) ||
+				typeof systemDefault !== "boolean" || typeof lastGoodSystemDefault !== "boolean" ||
+				(data.version === 2 && (typeof data.system !== "string" || typeof data.lastGoodSystem !== "string")) ||
 				(data.cursor !== null && !branch.some((item) => item.id === data.cursor))) throw new Error("Invalid saved transcript state.");
 			const initial = prompt(path(ctx), ctx.sessionManager.getSessionFile());
-			const systemDefault = data.version === 1 || data.systemDefault;
-			const lastGoodSystemDefault = data.version === 1 || data.lastGoodSystemDefault;
-			state = { ...clone(data), version: 2, system: systemDefault ? initial : data.system,
-				lastGoodSystem: lastGoodSystemDefault ? initial : data.lastGoodSystem, systemDefault, lastGoodSystemDefault,
-				items: validateItems(data.items, ctx.model), lastGood: validateItems(data.lastGood, ctx.model) };
-			dirty = data.version === 1 || state.system !== data.system || state.lastGoodSystem !== data.lastGoodSystem;
-			// Branch changes must not adopt the previous branch's temporary file.
-		} catch (error: any) { notify(ctx, `Cannot restore saved context: ${error.message}`); }
+			const saved: State = {
+				version: 2, cursor: data.cursor, support: clone(data.support), pending: data.pending,
+				system: systemDefault ? initial : data.system, systemDefault,
+				lastGoodSystem: lastGoodSystemDefault ? initial : data.lastGoodSystem, lastGoodSystemDefault,
+				items: [], lastGood: validateItems(data.lastGood, ctx.model),
+			};
+			dirty = legacyDefaults || saved.system !== data.system || saved.lastGoodSystem !== data.lastGoodSystem;
+			try {
+				saved.items = validateItems(data.items, ctx.model);
+			} catch (error: any) {
+				if (!saved.pending) throw error;
+				rollback(saved);
+				notify(ctx, `Saved context edit rejected. Last accepted context restored. ${error.message}`);
+			}
+			state = saved;
+		} catch (error: any) {
+			restoreBlocked = true;
+			notify(ctx, `Cannot restore saved context: ${error.message} Select an earlier branch with /tree or start a new session.`);
+		}
 	};
 	const edits = (ctx: ExtensionContext) => {
 		if (!state || written === undefined) return;
@@ -272,8 +300,14 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_compact", (event) => (event as any).reason === "manual" ? undefined : { cancel: true });
 	pi.on("session_start", restore);
 	pi.on("session_tree", restore);
+	pi.on("input", (_event, ctx) => {
+		if (!restoreBlocked) return;
+		ctx.ui.notify("Freehand blocked this request. Select an earlier branch with /tree or start a new session.", "warning");
+		return { action: "handled" };
+	});
 	pi.on("session_compact", () => {
 		state = undefined;
+		restoreBlocked = false;
 		written = undefined;
 		pi.appendEntry(STATE, { version: 2, reset: true });
 	});
@@ -287,11 +321,7 @@ export default function (pi: ExtensionAPI) {
 		if (!state || event.message.role !== "assistant") return;
 		if (event.message.stopReason === "error") {
 			if (state.pending && inputRejected(status, event.message.errorMessage ?? "")) {
-				state.items = clone(state.lastGood);
-				state.system = state.lastGoodSystem;
-				state.systemDefault = state.lastGoodSystemDefault;
-				state.pending = false;
-				dirty = true;
+				rollback(state);
 				notify(ctx, `The provider rejected the context edit. Last accepted context restored. No automatic retry. ${event.message.errorMessage ?? ""}`);
 				persist();
 				write(ctx);
@@ -310,6 +340,11 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 	pi.on("context_with_system", (event, ctx) => {
+		// Continuations can skip input. Pi catches hook errors and would keep the raw history.
+		if (restoreBlocked) {
+			ctx.abort();
+			return { messages: [{ role: "system", content: "", timestamp: 0 }] };
+		}
 		const head = getCurrentSystemMessage(event.messages as any);
 		if (!head) throw new Error("Freehand needs a leading system message.");
 		tools = head.toolsAdded ?? [];

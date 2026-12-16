@@ -7,7 +7,7 @@ Load the extension like any other Pi package. It needs no launcher. See [Pi Free
 ## What the extension does
 
 - **System prompt.** The extension replaces Pi's default system prompt with the text in `extensions/pi-freehand/SYSTEM.md`. That file has three placeholders: `{context_file}`, `{session_file}`, and `{bash_timeout}`. The extension fills them in for each session.
-- **Editable context.** The extension writes the full model context to `<temp dir>/pi-freehand/<session id>.json` after each turn. The file contains `{"system":"...","items":[...]}`. When the model edits the file, the next request uses the edited version. The original session history stays unchanged.
+- **Editable context.** The extension writes the full model context to `<temp dir>/pi-freehand/<session id>.json` after each turn. The file contains `{"system":"...","items":[...]}`. If the edit passes validation, the next request uses the edited version. The original session history stays unchanged.
 - **Accepted edit markers.** After a non-error, non-aborted assistant response, the extension adds a `pi-freehand-context-edit` session entry when a context edit is pending. It first saves the cleared pending state. One accepted replacement adds one marker, regardless of how many times the extension writes the file. Invalid, no-op, and provider-rejected edits do not add markers. A timeout or abort leaves the edit pending. A later successful response accepts the pending edit. A length response accepts it, as in existing Freehand behavior. These markers do not enter the model context or prompt.
 - **Support messages.** Project instructions, the skills list, extension prompt text, and an environment section (date, operating system, shell) go into editable user messages at the start of the context. Pi adds each section once.
 - **Compact skills list.** The skills section has one line for each skill: the name, the first sentence of the description, and the path.
@@ -19,15 +19,26 @@ Load the extension like any other Pi package. It needs no launcher. See [Pi Free
 
 ## Edit rules
 
-The extension checks each edit before it uses it:
+Keep the arguments of each tool call intact. To save space, shorten the result text or replace the entire call and result pair with a prose summary. If a turn contains several calls, keep the other calls with their results.
+
+Freehand checks each edit before it saves the new context:
 
 - Roles must be `user`, `assistant`, or `toolResult`.
-- Each tool call must have its result directly after it.
+- Each call needs a matching result. All results must precede the next user or assistant message.
+- Each `codemode` call needs a string in `arguments.code`. Pi reads this string to prepare the next request. It does not run the code again. A `summary` field cannot replace `code`.
 - Images must be inline base64 data.
 
-If an edit is not valid, the extension keeps the previous context and shows a warning. If the provider rejects the input after an edit, the extension restores the last accepted context for the next request. It does not retry the request.
+If a check fails, Freehand rejects the entire edit. This also rejects changes to the system prompt. It shows a warning and keeps the previous context and new input.
 
-The extension saves its state in `freehand-transcript-v1` custom session records. Resume, reload, fork, and branch selection restore the edited context. Accepted edit markers follow session history and the active branch. Manual compaction retains earlier markers. Edits made before marker support do not count retroactively.
+The meter note `edited transcript loaded` means that the edit passed the local checks. The edit stays pending until Pi receives an assistant response that confirms acceptance. If the provider rejects the input, Freehand restores the last accepted context for the next request. It does not retry the request.
+
+## Recovery on resume
+
+Freehand saves its state in `freehand-transcript-v1` custom session records. Resume, reload, fork, and branch selection restore the edited context. Accepted edit markers follow the active branch. Manual compaction retains earlier markers. Edits before marker support do not count retroactively.
+
+If a saved edit lacks `codemode` input, reload the updated extension with `/reload` or restart Pi. Resume the affected branch. Freehand checks the pending edit and the last accepted copy separately. If only the pending edit fails, Freehand warns once and restores the accepted messages and system prompt. The next request includes new input once. The rejected edit adds no marker.
+
+If Freehand cannot restore the saved context, it blocks prompts instead of sending the full session history. Use `/tree` to select an earlier valid branch or start a new session. Do not edit the raw session file.
 
 ## Change the system prompt
 
