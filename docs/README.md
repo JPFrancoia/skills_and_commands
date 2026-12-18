@@ -12,7 +12,7 @@
 - [Efficient Pi setup](pi-efficient-setup.md) — prompt cache rules, tool timeout, small context window test, and cache check.
 - [Pi Freehand setup](pi-freehand-iter-setup.md) — step-by-step setup of Pi with the freehand approach, for a new machine.
 - [Pi Freehand](pi-freehand.md) — editable context, freehand system prompt, meter, context warning, and measured results.
-- [Pi Jev router](pi-jev-router.md) — four-level Codex routing, continuation checks, limits, privacy, installation, and validation.
+- [Pi Jev router](pi-jev-router.md) — Astra 6.3 medium/high thinking levels, continuation checks, limits, privacy, installation, and validation.
 - [Clarity reviewer](clarity-reviewer.md) — read-only code reviews for concrete simplifications.
 - [Goldfish reviewer](goldfish-reviewer.md) — parallel reviews of a saved document, with context, tool, and delegation limits.
 - [MCP status indicator](pi-mcp-status.md) — footer count, local refresh, limitations, installation, and validation.

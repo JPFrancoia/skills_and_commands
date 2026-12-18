@@ -1,13 +1,11 @@
 # Pi Jev router
 
-`extensions/pi-jev-router/pi-jev-router.ts` registers the `jev/auto` virtual model. Jev classifies each new user prompt and selects a Codex model.
+`extensions/pi-jev-router/pi-jev-router.ts` registers the `jev/auto` virtual model. Jev always uses `openai-codex/gpt-6.3-astra`. It selects the thinking level for each step instead of using Pi's selected thinking level.
 
-| Jev result | Model |
-| --- | --- |
-| `simple` | `openai-codex/gpt-6-luna` |
-| `bounded` | `openai-codex/gpt-6.1-terra` |
-| `routine` | `openai-codex/gpt-6.1-sol` |
-| `very_complex` | `openai-codex/gpt-6.2-astra` |
+| Jev result | Thinking level | When to use it |
+| --- | --- | --- |
+| `routine` | `medium` | Everyday work, including simple tasks, diagnosis, planning, and ordinary corrections |
+| `very_complex` | `high` | Complex reasoning, repeated mistakes, or serious quality problems |
 
 ## Routing behavior
 
@@ -17,32 +15,26 @@ For context, the router sends up to 12 recent user, assistant, and tool-result m
 
 The router reassesses the work before every continuation. A continuation is a model request after a tool result. A tool error reaches the next check, but does not force an upgrade. Checks happen before a model request, not during a running tool. New user requests also trigger classification.
 
-The classifier selects Terra for clear work that needs some reasoning but little uncertainty. It selects Sol when the cause, requirements, or approach are unclear. It selects Luna for simple work.
+Jev prefers medium when the cause, requirements, or approach are unclear. Minor corrections and isolated test failures also fit medium.
 
-Jev favors Astra for four code quality problems:
+Jev favors high for difficult reasoning, such as concurrency, distributed consistency, or major architecture trade-offs. It also favors high when:
 
 - Review feedback identifies serious defects, missed requirements, or several missing edge cases.
 - Fixes repeat mistakes or introduce new defects.
 - Unnecessary complexity requires a simpler design.
 - The user identifies a reasoning mistake that requires a new approach.
 
-The substance of review feedback matters, not harsh wording alone. These problems do not require several failed approaches. Minor corrections and isolated test failures use Terra or Sol according to the reasoning needed. Diagnosis with an unclear cause uses Sol.
+The substance of review feedback matters, not harsh wording alone. These problems do not require several failed approaches. Persistent failure can justify high when stronger reasoning is needed. Productive long work, external waiting, or missing credentials alone do not justify high.
 
-Astra also handles work that clearly needs stronger reasoning than routine tasks. Persistent failure can also justify Astra when stronger reasoning is needed.
+Jev assesses the remaining work. A continuation can move from medium to high, or return to medium when the problem is resolved. Each new user request starts a fresh assessment.
 
-Productive long work, external waiting, or missing credentials alone do not justify Astra. Elapsed time is supporting context, not a deadline. This guidance does not guarantee that Jev selects Astra in a live run.
+## Fallback and retries
 
-During a continuation, Jev can select a lower level only when the current model is Astra. Luna, Terra, and Sol accept upgrades only. Jev keeps the current model and thinking level when it selects the same level or classification fails. A new user request can select any level, including a lower one.
+The classifier has a five-second timeout and no provider retries. If Jev is unavailable, fails, or returns an unusable result, a new request uses medium and a continuation keeps its previous level.
 
-The classifier receives an `allowDowngrade` flag. It is true only for Astra continuations. Jev asks the classifier to judge the remaining next step, exclude resolved problems, and select the least expensive capable model. Serious unresolved quality problems can still require Astra.
+API retries reuse the failed request's thinking level. Direct calls, such as compaction summaries, reuse the previous level. Neither calls the classifier. If there is no valid Astra 6.3 level to reuse, the router uses medium.
 
-API retries keep the failed model. They do not trigger escalation checks.
-
-For direct requests, the router reuses the previous model. If no previous model exists, it uses Sol 6.1. The router preserves Pi's selected thinking level.
-
-The classifier uses a five-second provider timeout and no provider retries. For new user requests, Jev failures or unusable results select Sol 6.1. Missing Jev access also selects Sol 6.1. During a continuation, these failures keep the current model and thinking level. If the selected model is unavailable or lacks authentication, the router uses Sol 6.1. If Sol 6.1 is unavailable or lacks authentication, the router reports an error.
-
-The router preserves caller cancellation. It does not change a canceled request into a Sol request.
+If Astra 6.3 is unavailable or lacks authentication, routing stops with an error. The router preserves caller cancellation.
 
 ## Usage tracking
 
@@ -50,7 +42,7 @@ After a classifier call, the router records returned usage in the Pi session. Th
 
 The router writes this record before it checks cancellation or selects a route. If the provider returns no usage, the router records no token counts.
 
-Pi's public extension type does not expose `appendUsage()`. The router uses a narrow type assertion to call the existing runtime method. This compatibility boundary can break after a Pi update.
+The router uses a narrow type assertion to call `ctx.sessionManager.appendUsage()`, which the extension context's session manager type does not expose. This compatibility boundary can break after a Pi update.
 
 If Pi does not expose `appendUsage()` at runtime, the router shows a warning and continues routing. If Pi cannot persist usage, the error stops routing.
 
@@ -58,9 +50,7 @@ Jev models have a zero price in the installed catalog. Token reports are not exa
 
 ## Limits and privacy
 
-Jev can select an incorrect complexity level. The limits on recent activity can omit earlier task context. Each classification adds provider delay. Model switches can reduce prompt-cache reuse and can trigger normal Pi compaction.
-
-Prompt caching can reduce input-token cost. Different models can use different cache behavior, so a model switch can reduce cache reuse. Codex credit billing has no separate cache-write charge, but cached input has a price. Direct API prices differ. See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching), [Codex pricing](https://developers.openai.com/codex/pricing/), and [prompt caching improvements](https://openai.com/index/better-prompt-caching-for-gpt-6/). The last source describes reasoning-effort changes on supported models, not guaranteed reuse across models.
+Jev can select an incorrect complexity level. The limits on recent activity can omit earlier task context. Each classification adds provider delay.
 
 The router sends bounded user, assistant, and tool-result text to TypeSafe. This text can contain private data from tool output. If TypeSafe must not receive this text, do not use this router.
 
@@ -72,15 +62,14 @@ From this repository root, install the local package:
 pi install "$PWD/extensions/pi-jev-router"
 ```
 
-In `$HOME/.pi/agent/settings.json`, load the package path and keep these defaults:
+In `$HOME/.pi/agent/settings.json`, load the package path. To use Jev by default, set the provider and model:
 
 ```json
 "packages": [
   "~/informatique/ai/skills_and_commands/extensions/pi-jev-router"
 ],
 "defaultProvider": "jev",
-"defaultModel": "auto",
-"defaultThinkingLevel": "high"
+"defaultModel": "auto"
 ```
 
 After you install or update the extension, reload each open Pi session:
