@@ -288,6 +288,7 @@ type BtwSessionRuntime = {
   mode: BtwThreadMode;
   subscriptions: Set<() => void>;
   sideThreadStartIndex: number;
+  submission?: { response?: AssistantMessage };
   abortPromise?: Promise<void>;
   promptQueue: Promise<void>;
   hasExtensions: boolean;
@@ -443,7 +444,9 @@ function extractText(parts: AssistantMessage["content"], type: "text" | "thinkin
 }
 
 function extractAnswer(message: AssistantMessage): string {
-  return extractText(message.content, "text") || "(No text response)";
+  const text = extractText(message.content, "text");
+  if (!text || message.stopReason === "toolUse") throw new Error("BTW received no final answer. Retry or use /btw:tangent without main history.");
+  return text;
 }
 
 function extractThinking(message: AssistantMessage): string {
@@ -520,6 +523,7 @@ function withoutParentToolDeclarations(message: Message): Message {
 }
 
 function buildBtwSeedState(
+  pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   thread: BtwDetails[],
   mode: BtwThreadMode,
@@ -528,29 +532,40 @@ function buildBtwSeedState(
   const messages: Message[] = [];
 
   if (mode === "contextual" || mode === "readonly") {
-    try {
-      messages.push(
-        ...(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages as Message[]).filter(
-          (message) => !isVisibleBtwMessage(message),
-        ).map(withoutParentToolDeclarations),
-      );
-    } catch {
-      messages.push(
-        ...ctx.sessionManager.getEntries().flatMap((entry) => {
-          if (!entry || typeof entry !== "object") {
-            return [];
-          }
+    // Pi dispatches local events synchronously. Freehand supplies an isolated
+    // snapshot, not its editable file, system prompt or raw session history.
+    const snapshot: { sessionId: string; messages?: Message[]; error?: string } = {
+      sessionId: ctx.sessionManager.getSessionId?.(),
+    };
+    pi.events?.emit("pi-freehand:context", snapshot);
+    if (snapshot.error) throw new Error(snapshot.error);
+    if (snapshot.messages) {
+      messages.push(...snapshot.messages);
+    } else {
+      try {
+        messages.push(
+          ...(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages as Message[]).filter(
+            (message) => !isVisibleBtwMessage(message),
+          ).map(withoutParentToolDeclarations),
+        );
+      } catch {
+        messages.push(
+          ...ctx.sessionManager.getEntries().flatMap((entry) => {
+            if (!entry || typeof entry !== "object") {
+              return [];
+            }
 
-          const message = entry as unknown as Partial<Message> & { role?: string; customType?: string; content?: unknown };
-          if (typeof message.role !== "string" || !Array.isArray(message.content)) {
-            return [];
-          }
+            const message = entry as unknown as Partial<Message> & { role?: string; customType?: string; content?: unknown };
+            if (typeof message.role !== "string" || !Array.isArray(message.content)) {
+              return [];
+            }
 
-          return isVisibleBtwMessage({ role: message.role, customType: message.customType })
-            ? []
-            : [withoutParentToolDeclarations(message as Message)];
-        }),
-      );
+            return isVisibleBtwMessage({ role: message.role, customType: message.customType })
+              ? []
+              : [withoutParentToolDeclarations(message as Message)];
+          }),
+        );
+      }
     }
   }
 
@@ -1920,13 +1935,16 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  function subscribeOverlayToActiveBtwSession(ctx?: ExtensionContext | ExtensionCommandContext): void {
+  function subscribeToActiveBtwSession(ctx?: ExtensionContext | ExtensionCommandContext): void {
     const sessionRuntime = activeBtwSession;
     if (!sessionRuntime || sessionRuntime.subscriptions.size > 0) {
       return;
     }
 
     const unsubscribe = sessionRuntime.session.subscribe((event: AgentSessionEvent) => {
+      if (sessionRuntime.submission && event.type === "message_end" && event.message.role === "assistant") {
+        sessionRuntime.submission.response = event.message;
+      }
       handleBtwSessionEvent(sessionRuntime, event, ctx);
     });
     sessionRuntime.subscriptions.add(unsubscribe);
@@ -2152,7 +2170,7 @@ export default function (pi: ExtensionAPI) {
       ],
     }) : undefined;
     const sessionManager = SessionManager.inMemory(ctx.cwd);
-    const { messages: seedMessages, sideThreadStartIndex } = buildBtwSeedState(ctx, pendingThread, mode, settings.model);
+    const { messages: seedMessages, sideThreadStartIndex } = buildBtwSeedState(pi, ctx, pendingThread, mode, settings.model);
 
     // The session manager is the source of provider context. Seed it before
     // creating the AgentSession so its initial context includes these messages.
@@ -2296,7 +2314,7 @@ export default function (pi: ExtensionAPI) {
     lastUiContext = ctx;
 
     if (overlayRuntime?.handle) {
-      subscribeOverlayToActiveBtwSession(ctx);
+      subscribeToActiveBtwSession(ctx);
       focusOverlay();
       return;
     }
@@ -2401,7 +2419,7 @@ export default function (pi: ExtensionAPI) {
             closeRuntime();
           };
 
-          subscribeOverlayToActiveBtwSession(ctx);
+          subscribeToActiveBtwSession(ctx);
 
           if (runtime.closed) {
             done();
@@ -2858,16 +2876,22 @@ export default function (pi: ExtensionAPI) {
     setOverlayStatus("⏳ streaming...", ctx);
     await ensureOverlay(ctx);
 
+    const previousTurn = transcriptState.lastTurnId;
     try {
       sessionRuntime.workspace?.assertCurrent();
+      // The SDK can finish without a reply (e.g. after overflow recovery).
+      // Never scan backwards into the parent seed or a previous exchange.
+      subscribeToActiveBtwSession(ctx);
+      const submission: { response?: AssistantMessage } = {};
+      sessionRuntime.submission = submission;
       await session.prompt(question, { source: "extension" });
       if (!isCurrentGeneration()) {
         return;
       }
 
-      const response = getLastAssistantMessage(session);
+      const { response } = submission;
       if (!response) {
-        throw new Error("BTW request finished without a response.");
+        throw new Error("BTW request finished without a response. Retry or use /btw:tangent without main history.");
       }
       if (response.stopReason === "aborted") {
         const abortedTurnId = transcriptState.currentTurnId ?? transcriptState.lastTurnId;
@@ -2923,11 +2947,15 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const errorMessage = error instanceof Error ? error.message : String(error);
+      if (overlayAvailable && transcriptState.lastTurnId === previousTurn) {
+        upsertUserMessageEntry(transcriptState, ensureTranscriptTurn(transcriptState), question);
+      }
       setTranscriptFailure(transcriptState, errorMessage);
       setOverlayStatus("Request failed. Thread preserved for retry or follow-up.", ctx);
       notify(ctx, errorMessage, "error");
       await disposeBtwSession();
     } finally {
+      delete sessionRuntime.submission;
       releasePromptTurn();
       syncUi(ctx);
     }

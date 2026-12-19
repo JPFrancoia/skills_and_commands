@@ -42,7 +42,13 @@ for (const [status, error] of [[429, "rate limit"], [500, "network error"], [400
 function harness(manager = sdk.SessionManager.inMemory(process.cwd())) {
 	const handlers = new Map<string, Function>();
 	const warnings: string[] = [];
-	trial({ on: (name: string, fn: Function) => handlers.set(name, fn), appendEntry: (name: string, data: any) => manager.appendCustomEntry(name, data) } as any);
+	const events = new (require("node:events").EventEmitter)();
+	const snapshot = (sessionId = manager.getSessionId()) => {
+		const request: any = { sessionId };
+		events.emit("pi-freehand:context", request);
+		return request;
+	};
+	trial({ events: { on(name: string, fn: Function) { events.on(name, fn); return () => events.off(name, fn); } }, on: (name: string, fn: Function) => handlers.set(name, fn), appendEntry: (name: string, data: any) => manager.appendCustomEntry(name, data) } as any);
 	const ctx = { sessionManager: manager, model, abort: () => { ctx.aborted = true; }, ui: { notify: (text: string) => warnings.push(text) }, getContextUsage: () => ({ tokens: 999999, contextWindow: 64000, percent: 1500 }) } as any;
 	const emit = (name: string, event = {}) => handlers.get(name)?.(event, ctx);
 	const path = join(tmpdir(), "pi-freehand", `${manager.getSessionId()}.json`);
@@ -56,7 +62,7 @@ function harness(manager = sdk.SessionManager.inMemory(process.cwd())) {
 		const returned = emit("turn_end", { entries: [] });
 		for (const entry of returned?.entries ?? []) manager.appendCustomMessageEntry(entry.customType, entry.content, entry.display);
 	};
-	return { manager, ctx, emit, read, system, edit, path, warnings, request, finish };
+	return { manager, ctx, emit, snapshot, read, system, edit, path, warnings, request, finish };
 }
 const contextEdits = (manager: any) => manager.getBranch().filter((entry: any) => entry.type === "custom" && entry.customType === "pi-freehand-context-edit").length;
 const savedContext = (manager: any) => manager.getBranch().findLast((entry: any) => entry.customType === __test__.STATE).data;
@@ -150,16 +156,23 @@ try {
 	counted.edit([user("accepted checkpoint")]);
 	counted.request();
 	assert.equal(contextEdits(counted.manager), 0, "a pending edit is not yet accepted");
+	assert.ok(!JSON.stringify(counted.snapshot()).includes("accepted checkpoint"));
+	assert.equal(counted.snapshot("another-session").messages, undefined);
 	counted.finish();
 	counted.request();
 	counted.finish();
 	assert.equal(contextEdits(counted.manager), 1, "unchanged turns do not count again");
+	const snapshot = counted.snapshot();
+	assert.deepEqual(snapshot.messages, counted.read());
+	snapshot.messages[0].content = "side edit";
+	assert.equal(counted.snapshot().messages[0].content, "accepted checkpoint");
 
 	counted.edit([user("pending after timeout")]);
 	counted.request();
 	counted.finish({ ...answer("", "error"), errorMessage: "network timeout" } as any);
 	assert.equal(contextEdits(counted.manager), 1);
 	counted.emit("session_shutdown", { reason: "reload" });
+	assert.equal(counted.snapshot().messages, undefined);
 	const resumed = harness(counted.manager);
 	resumed.emit("session_start", { reason: "reload" });
 	resumed.request();
@@ -353,6 +366,7 @@ try {
 	resumed.emit("session_start", { reason: "reload" });
 	assert.deepEqual(resumed.request(), [{ role: "system", content: "", timestamp: 0 }]);
 	assert.equal(resumed.ctx.aborted, true);
+	assert.match(resumed.snapshot().error, /cannot restore/);
 	assert.ok(resumed.warnings.some((warning) => warning.includes("Cannot restore saved context")));
 	legacy.manager.branch(cursor!);
 	resumed.emit("session_tree");

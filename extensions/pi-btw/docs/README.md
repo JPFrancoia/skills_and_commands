@@ -4,6 +4,12 @@
 
 [View the BTW overlay](btw-overlay.png).
 
+## Main-session context
+
+With Pi Freehand active, `/btw`, `/side`, `/btw:new`, and `/btw:ask` start from Freehand's accepted messages instead of replaying the full session log. Without a Freehand snapshot, BTW uses Pi's normal session history. `/btw:tangent` skips both sources.
+
+If a request ends without a new text answer, BTW shows an error instead of saving a previous reply or a placeholder. Retry the question in the overlay. Use `/btw:new <question>` to start over with the current main context. This resets the side thread.
+
 ## Model inheritance
 
 BTW uses the parent model by default. This includes virtual models such as `jev/auto`.

@@ -298,7 +298,17 @@ export default function (pi: ExtensionAPI) {
 	});
 	// The model manages its own context. Manual /compact still works.
 	pi.on("session_before_compact", (event) => (event as any).reason === "manual" ? undefined : { cancel: true });
-	pi.on("session_start", restore);
+	let unsubscribeSnapshot: (() => void) | undefined;
+	pi.on("session_start", (event, ctx) => {
+		restore(event, ctx);
+		unsubscribeSnapshot?.();
+		unsubscribeSnapshot = pi.events?.on("pi-freehand:context", (data) => {
+			const request = data as { sessionId: string; messages?: Message[]; error?: string };
+			if (request?.sessionId !== ctx.sessionManager.getSessionId()) return;
+			if (restoreBlocked) request.error = "Freehand cannot restore this branch. Select an earlier branch or start a new session.";
+			else if (state) request.messages = clone(state.lastGood);
+		});
+	});
 	pi.on("session_tree", restore);
 	pi.on("input", (_event, ctx) => {
 		if (!restoreBlocked) return;
@@ -409,6 +419,7 @@ export default function (pi: ExtensionAPI) {
 		return { entries: [...event.entries, { type: "custom_message", customType: "freehand-meter", content: meter + warning, display: false }] };
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
+		unsubscribeSnapshot?.();
 		if (!state) return;
 		edits(ctx);
 		sync(ctx);

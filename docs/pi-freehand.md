@@ -17,6 +17,10 @@ Load the extension like any other Pi package. It needs no launcher. See [Pi Free
 - **Cache point after the support messages.** The extension adds a cache point to the last support message when the request has fewer than four. A cache point marks where the provider can reuse the cached start of a request. After a context edit, the support messages stay cached.
 - **No automatic compaction.** The extension cancels threshold and overflow compaction. Compaction is Pi's process that replaces old messages with a summary. Manual `/compact` still works and resets the editable context to Pi's summary.
 
+## BTW side questions
+
+When BTW starts a contextual thread, Freehand supplies a copy of its last accepted messages through the local `pi-freehand:context` event. Pending edits and the editable system prompt stay with the main agent. If Freehand blocks a branch on restore, BTW does not fall back to its raw history.
+
 ## Edit rules
 
 Keep the arguments of each tool call intact. To save space, shorten the result text or replace the entire call and result pair with a prose summary. If a turn contains several calls, keep the other calls with their results.

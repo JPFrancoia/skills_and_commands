@@ -10,7 +10,8 @@ import {
   ModelRuntime,
   SessionManager,
   SettingsManager,
-  type AgentSession,
+  AgentSession,
+  type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import btwExtension from "../extensions/btw";
 
@@ -71,10 +72,11 @@ async function fixture(withExtension = false, withToolHistory = false, withVirtu
       requests.push({ prompt, messages: structuredClone(context.messages), tools: tools.map((tool) => tool.name) });
       const last = context.messages.at(-1);
       const callTool = tools.some((tool) => tool.name === "lookup_fact") && last?.role === "user" && JSON.stringify(last.content).includes("use lookup");
+      const empty = last?.role === "user" && JSON.stringify(last.content).includes("empty answer sentinel");
       const stopReason = callTool ? "toolUse" : "stop";
       const message: AssistantMessage = {
         role: "assistant", api: model.api, provider: model.provider, model: model.id,
-        content: callTool ? [{ type: "toolCall", id: "lookup-1", name: "lookup_fact", arguments: {} }] : [{ type: "text", text: "fixture answer" }],
+        content: callTool ? [{ type: "toolCall", id: "lookup-1", name: "lookup_fact", arguments: {} }] : [{ type: "text", text: empty ? "" : "fixture answer" }],
         stopReason, timestamp: Date.now(),
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
       };
@@ -101,18 +103,19 @@ async function fixture(withExtension = false, withToolHistory = false, withVirtu
     sessionManager.appendMessage({
       role: "system", content: "Initial parent prompt sentinel",
       sections: { "parent-instructions": "Preserved parent instruction sentinel" },
-      toolsAdded: [{ name: "unavailable_parent_tool", description: "Parent-only fixture", parameters: piAI.Type.Object({}) }],
+      toolsAdded: [{ name: "unavailable_parent_tool", description: "Parent-only fixture", parameters: { type: "object", properties: {} } }],
       timestamp: Date.now(),
     });
   }
   sessionManager.appendMessage({ role: "user", content: "parent context sentinel", timestamp: Date.now() });
   const settingsManager = SettingsManager.inMemory();
+  let events!: ExtensionAPI["events"];
   const loader = new DefaultResourceLoader({
     cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noThemes: true,
     noPromptTemplates: true, noContextFiles: true,
-    extensionFactories: [btwExtension, (pi) => pi.registerTool({
+    extensionFactories: [btwExtension, (pi) => { events = pi.events; }, (pi) => pi.registerTool({
       name: "unavailable_parent_tool", label: "Parent tool", description: "Parent-only fixture",
-      parameters: piAI.Type.Object({}),
+      parameters: { type: "object", properties: {} },
       execute: async () => ({ content: [{ type: "text", text: "parent-only fact" }], details: {} }),
     })],
     systemPrompt: "Project instruction sentinel. Parent can use unavailable_parent_tool.",
@@ -135,7 +138,7 @@ async function fixture(withExtension = false, withToolHistory = false, withVirtu
     sessionManager.appendMessage({
       role: "system", content: "Parent tool update sentinel",
       sections: { "parent-update": "Preserved parent update sentinel" },
-      toolsAdded: [{ name: "retired_parent_tool", description: "Retired fixture", parameters: piAI.Type.Object({}) }],
+      toolsAdded: [{ name: "retired_parent_tool", description: "Retired fixture", parameters: { type: "object", properties: {} } }],
       timestamp: Date.now(),
     });
     sessionManager.appendMessage({
@@ -150,10 +153,46 @@ async function fixture(withExtension = false, withToolHistory = false, withVirtu
     await registered!.handler(args, session.extensionRunner.createCommandContext());
     expect(errors).toEqual([]);
   };
-  return { session, sessionManager, requests, routes, command, marker, parentAnswers };
+  return { session, sessionManager, requests, routes, command, marker, parentAnswers, events };
 }
 
 describe("BTW commands with the real Pi SDK", () => {
+  it.each(["btw", "btw:ask", "btw:tangent"])("%s respects Freehand context boundaries", async (name) => {
+    const { command, events, requests, sessionManager } = await fixture();
+    const snapshots: string[] = [];
+    events.on("pi-freehand:context", (data) => {
+      const request = data as { sessionId: string; messages: Context["messages"] };
+      snapshots.push(request.sessionId);
+      request.messages = [{ role: "user", content: "edited checkpoint", timestamp: 0 }];
+    });
+    await command(name, "side question");
+    expect(snapshots).toEqual(name === "btw:tangent" ? [] : [sessionManager.getSessionId()]);
+    const history = JSON.stringify(requests[0].messages);
+    expect(history).not.toContain("parent context sentinel");
+    expect(history.includes("edited checkpoint")).toBe(name !== "btw:tangent");
+    expect(history).toContain("side question");
+  });
+
+  it("never saves a seeded or previous reply when a prompt finishes without a new assistant", async () => {
+    const { command, sessionManager } = await fixture();
+    const entries = () => sessionManager.getEntries().filter(e => e.type === "custom" && e.customType === "btw-thread-entry");
+    const prompt = vi.spyOn(AgentSession.prototype, "prompt");
+    try {
+      prompt.mockResolvedValueOnce(undefined);
+      await command("btw", "missing first reply");
+      expect(entries()).toHaveLength(0);
+      await command("btw", "success");
+      expect(entries()).toHaveLength(1);
+      prompt.mockResolvedValueOnce(undefined);
+      await command("btw", "missing follow-up");
+      expect(entries()).toHaveLength(1);
+      await command("btw", "empty answer sentinel");
+      expect(entries()).toHaveLength(1);
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
   it.each([
     { command: "btw", inheritsContext: true, tools: ["read", "bash", "edit", "write"] },
     { command: "btw:tangent", inheritsContext: false, tools: ["read", "bash", "edit", "write"] },
