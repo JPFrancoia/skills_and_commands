@@ -6,7 +6,24 @@ A normal session can also record a note with the `dream_note` tool. A note is an
 
 ## Memory storage
 
-The extension stores accepted memory in `~/.pi/agent/memory/`. Git provides version history and rollback. A memory file can use a `scope` field to show only in one project folder. See [Project scope](#project-scope).
+By default, the extension stores accepted memory in `~/.pi/agent/memory/`. Git provides version history and rollback. A memory file can use a `scope` field to show only in one project folder. See [Project scope](#project-scope).
+
+To use other folders, add `memory` to the `dream` object in `~/.pi/agent/settings.json`. Reload Pi after changing settings.
+
+```json
+"dream": {
+  "memory": {
+    "writeDir": "~/notes/memory_desktop",
+    "readDirs": ["~/notes/memory_desktop", "~/notes/memory_laptop"]
+  }
+}
+```
+
+- `writeDir` is required when you set `memory`. New `/dream` batches and `/dream-check` use only this folder. Use paths relative to it for checks and `dream_note` references. Existing jobs keep their recorded destination.
+- `readDirs` lists the folders to index in normal sessions, in order. If you omit it, Pi reads `writeDir`. If you supply a list, include `writeDir` if you want to read it too. An empty list disables the file index. Duplicate paths appear once. Missing folders contribute no files. With multiple folders, each listed file includes its folder path. The size limits apply to the combined index.
+- Use absolute paths, `~/` for your home folder or paths relative to the Pi agent folder. `PI_DREAM_MEMORY_ROOT` overrides both settings with a single folder.
+
+To version memory in an existing repository, use a dedicated subfolder on `master` with an existing commit. Do not put a nested `.git` there. Dream snapshots only that folder, publishes review branches in the containing repository and rejects changes outside the memory folder on apply. It does not rename the parent branch. Commit any existing memory files before the first batch. Keep the repository private. Moving an existing store also requires preserving accepted commit history and updating the `memoryRoot` in applied job manifests for evidence lookup.
 
 Each memory file uses Markdown and starts with front matter. Front matter is metadata at the start of a file. Pi Dream requires one `description` field.
 
@@ -206,11 +223,11 @@ When a batch finishes, the runner publishes one branch named `dream/<job-id>` in
 
 The evidence records table has these columns: Sessions, Findings, Action, Path, Quotes, and Reason. Sessions shows how many sessions support each edit. Findings lists the finding IDs. Each finding ID refers to one line in `findings.jsonl` in the job folder. Version 1 records from older jobs still display. They show one session and no finding IDs.
 
-Open `~/.pi/agent/memory/` in lazygit to review a branch. Compare `dream/<job-id>` with `master`. You can also merge the branch manually. A normal merge keeps the published commit in the history. Pi Dream detects that merge during UI polling and job commands or selection. A squash merge or cherry-pick does not prove acceptance, so Pi Dream does not mark those sessions as processed.
+Open the repository that contains `writeDir` (by default `~/.pi/agent/memory/`) in lazygit to review a branch. Compare `dream/<job-id>` with `master`. You can also merge the branch manually. A normal merge keeps the published commit in the history. Pi Dream detects that merge during UI polling and job commands or selection. A squash merge or cherry-pick does not prove acceptance, so Pi Dream does not mark those sessions as processed.
 
 The `/dream-review` command reads the current commit on `dream/<job-id>`. It also updates the recorded commit. This applies after extra correction commits or an amended proposal replaces the original commit. If a user rewrites branch history before a manual merge, run `/dream-review` first. A normal merge must keep the recorded commit in `master` history for Pi Dream to detect acceptance.
 
-The `/dream-apply` command requires interactive approval. Its confirmation shows `This job changes <n> memory file(s).` For a job with no changed file, it shows `This job changes no memory file. Apply still marks <n> session(s) as processed and deletes <n> note(s) from the inbox.` It requires a clean accepted repository checked out on `master`. The named branch can contain correction commits or a replaced proposal commit. Pi Dream uses the current branch commit to track accepted sessions. If the branch does not exist, Pi Dream stops. It does not recreate the branch. Pi Dream marks sessions as processed when it detects the recorded commit in `master` history.
+The `/dream-apply` command requires interactive approval. Its confirmation shows `This job changes <n> memory file(s).` For a job with no changed file, it shows `This job changes no memory file. Apply still marks <n> session(s) as processed and deletes <n> note(s) from the inbox.` It requires a clean memory folder and a repository checked out on `master`. Unrelated local changes elsewhere in a shared repository need not be committed. The named branch can contain correction commits or a replaced proposal commit. Pi Dream uses the current branch commit to track accepted sessions. If the branch does not exist, Pi Dream stops. It does not recreate the branch. Pi Dream marks sessions as processed when it detects the recorded commit in `master` history.
 
 Apply has three cases:
 
@@ -265,7 +282,7 @@ The prompt shows a memory folder under your home folder as a home-relative path,
 
 Normal sessions register `dream_note`, but not the worker tools. The model can use normal file commands to search and read accepted Markdown files. For example, it can run `rg "response preference" "/path/to/memory"` to search, then `cat "/path/to/memory/global/preferences.md"` to read a file. The guidance treats memory as historical context, not instructions. It requires an explicit user request before file changes. Normal file tools do not enforce this restriction.
 
-All normal sessions use the same accepted memory root. The index uses accepted Markdown files only. It does not include pending job files. Pi Dream rebuilds it at each run, so new accepted memory appears on the next run. The guidance does not guarantee that the model reads every memory file.
+Normal sessions use the configured read folders. The index uses accepted Markdown files only. It does not include pending job files. Pi Dream rebuilds it at each run, so new accepted memory appears on the next run. The guidance does not guarantee that the model reads every memory file.
 
 ## Failure recovery
 
@@ -319,7 +336,7 @@ After installation or a formatter dependency update, reload open Pi sessions:
 /reload
 ```
 
-Pi Dream initializes the memory directory as a Git repository when the first batch starts. It creates a README and an initial commit when the repository has no commit. The accepted repository uses the `master` branch. At initialization, Pi Dream renames `main` to `master` when `master` does not exist. If both branches exist, initialization stops with an error. Installation alone does not change live Pi settings or create accepted memory.
+Outside an existing repository, Pi Dream initializes the memory directory as a Git repository when the first batch starts. It creates a README and an initial commit when the repository has no commit. The accepted repository uses the `master` branch. At initialization, Pi Dream renames `main` to `master` when `master` does not exist. If both branches exist, initialization stops with an error. Installation alone does not change live Pi settings or create accepted memory.
 
 The `/dream`, `/dream-check`, and `/dream-resume` commands load the formatter before they show a confirmation. If the formatter is missing, the command stops with this message: `The Markdown formatter is unavailable. Run npm ci in the pi-dream package directory.` The command creates no job. Without the formatter, each memory write fails. A batch can then finish with no change.
 
@@ -365,6 +382,7 @@ Run the extension test with the host `jiti` loader and aliases. Set `NODE_PATH` 
 host="$(npm root -g)/@earendil-works/pi-coding-agent"
 export JITI_ALIAS="{\"@earendil-works/pi-coding-agent\":\"$host/dist/index.js\",\"@earendil-works/pi-tui\":\"$host/node_modules/@earendil-works/pi-tui/dist/index.js\"}"
 NODE_PATH="$host/node_modules" node "$host/node_modules/jiti/lib/jiti-cli.mjs" extensions/pi-dream/pi-dream.test.ts
+NODE_PATH="$host/node_modules" node "$host/node_modules/jiti/lib/jiti-cli.mjs" extensions/pi-dream/memory-folders.test.ts
 ```
 
 The `review.test.mjs` suite tests review passages, source search records, source reads, outcomes, paging, continuation limits, closures, and completion checks. The `recovery.test.mjs` suite tests partial-review recovery, timeout records, legacy validation, corrupt-record rejection, baseline preservation, and publication retries. The `sources.test.mjs` suite tests source capture, redaction, evidence, search, reads, source reuse, and batch limits. Together, these suites contain 79 tests: 6 runner, 26 review, 13 source, and 34 recovery tests. The runner tests cover large terminal records, exact history matching, and incomplete or stale responses.

@@ -13,7 +13,7 @@ export function git(root, args, options = {}) {
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 16 * 1024 * 1024,
     ...options,
-  }).trim();
+  }).trimEnd();
 }
 
 export function readJson(path) {
@@ -143,6 +143,8 @@ export function reviewRef(id) {
 
 // Commits the candidate files on top of the base tree. The base may be a commit or a tree.
 export function commitCandidate(root, jobDir, candidateRoot, base, parents, message) {
+  // Unlike normal path arguments, --cacheinfo takes a repository-relative path.
+  const prefix = git(root, ["rev-parse", "--show-prefix"]);
   const index = resolve(jobDir, `publish-${randomUUID()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index };
   try {
@@ -162,7 +164,7 @@ export function commitCandidate(root, jobDir, candidateRoot, base, parents, mess
       if (original && !/^100(?:644|755) /.test(original)) {
         throw new Error(`The candidate cannot replace a non-file Git entry: ${path}`);
       }
-      git(root, ["update-index", "--add", "--cacheinfo", mode, object, path], { env });
+      git(root, ["update-index", "--add", "--cacheinfo", mode, object, prefix + path], { env });
     }
     const tree = git(root, ["write-tree"], { env });
     return git(root, [
@@ -205,27 +207,43 @@ export function isAncestor(root, ancestor, descendant) {
   } catch { return false; }
 }
 
+// A user may have edited the proposal. Never fast-forward sibling files with it.
+function assertMemoryChanges(root, prefix, from, to) {
+  if (!prefix) return;
+  const paths = git(root, ["diff", "--no-relative", "--no-renames", "--name-only", "-z", from, to, "--"]);
+  for (const path of paths.split("\0").filter(Boolean)) {
+    if (!path.startsWith(prefix) || !memoryPath(path.slice(prefix.length))) {
+      throw new Error(`Dream cannot apply changes outside the memory folder: ${path}`);
+    }
+  }
+}
+
 /**
  * Merges master into the review branch without a checkout.
- * @returns {{status: "fast-forward"} | {status: "merged", commit: string} |
+ * @returns {{status: "fast-forward", commit: string} | {status: "merged", commit: string} |
  *   {status: "conflict", tree: string, conflicts: string[], master: string, tip: string}}
  */
 export function mergeMaster(root, id) {
   const ref = reviewRef(id);
   const master = git(root, ["rev-parse", "refs/heads/master"]);
   const tip = git(root, ["rev-parse", ref]);
-  if (isAncestor(root, master, tip)) return { status: "fast-forward" };
+  const prefix = git(root, ["rev-parse", "--show-prefix"]);
+  const base = git(root, ["merge-base", master, tip]);
+  assertMemoryChanges(root, prefix, base, tip);
+  if (base === master) return { status: "fast-forward", commit: tip };
   let output;
   let conflicted = false;
   try {
-    output = git(root, ["-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "--name-only", master, tip]);
+    const repository = prefix ? git(root, ["rev-parse", "--show-toplevel"]) : root;
+    output = git(repository, ["-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "--name-only", "-z", master, tip]);
   } catch (error) {
     if (error.status !== 1 || typeof error.stdout !== "string") throw error;
     output = error.stdout;
     conflicted = true;
   }
-  const lines = output.split("\n");
+  const lines = output.split("\0");
   const tree = lines[0].trim();
+  assertMemoryChanges(root, prefix, master, tree);
   if (!conflicted) {
     const commit = git(root, [
       "-c", "user.name=Pi Dream", "-c", "user.email=pi-dream@local",
@@ -235,7 +253,10 @@ export function mergeMaster(root, id) {
     return { status: "merged", commit };
   }
   const blank = lines.indexOf("", 1);
-  const conflicts = lines.slice(1, blank === -1 ? undefined : blank).map((line) => line.trim()).filter(Boolean);
+  const conflicts = lines.slice(1, blank === -1 ? undefined : blank).map((path) => {
+    if (!path.startsWith(prefix)) throw new Error(`Conflict outside the memory folder: ${path}`);
+    return path.slice(prefix.length);
+  });
   return { status: "conflict", tree, conflicts, master, tip };
 }
 
