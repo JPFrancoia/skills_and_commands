@@ -5,7 +5,6 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   renameSync,
   unlinkSync,
 } from "node:fs";
@@ -19,7 +18,9 @@ import {
 import { createSourceLoader, loadSources, parseTranscript, validateEvidence, readSource, searchSources, sourceBatch, SOURCE_PAGE_LIMIT, SOURCE_BATCH_LIMIT } from "./sources.mjs";
 import { REVIEW_OUTCOMES, recordSearch, recordSourceRead, recordOutcomes, closeSearches, reviewProgress, reviewResponse, finishReview, reviewContinuation } from "./review.mjs";
 import { atomicWrite, formatMarkdown } from "./format-memory.mjs";
+import { listMarkdown } from "./context.mjs";
 export { validateMarkdown, SUBJECT_LIMIT, STATEMENT_LIMIT } from "./store.mjs";
+export { listMarkdown } from "./context.mjs";
 
 export type Evidence = { entryId: string; quote: string; role?: string; timestamp?: string };
 export const FINDING_KINDS = NOTE_KINDS as readonly ["fact", "preference", "correction", "procedure", "failure", "stale"];
@@ -121,37 +122,6 @@ export function resolveMemoryPath(root: string, input: string): string {
   }
   rejectSymlinkPath(rootPath, target);
   return target;
-}
-
-export type MemoryEntry = { path: string; description: string; scope?: string; bytes: number; hash: string };
-
-export function listMarkdown(root: string): MemoryEntry[] {
-  if (!existsSync(root)) return [];
-  const result: MemoryEntry[] = [];
-  const walk = (directory: string) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
-      const absolute = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        walk(absolute);
-        continue;
-      }
-      if (!entry.isFile() || extname(entry.name).toLowerCase() !== ".md") continue;
-      const content = readFileSync(absolute, "utf8");
-      try {
-        result.push({
-          path: relative(root, absolute).split(sep).join("/"),
-          ...frontMatter(content),
-          bytes: Buffer.byteLength(content),
-          hash: sha256Text(content),
-        });
-      } catch {
-        continue;
-      }
-    }
-  };
-  walk(root);
-  return result.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 function currentHash(path: string): string {

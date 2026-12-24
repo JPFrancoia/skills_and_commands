@@ -4,14 +4,18 @@ Pi Dream is a Pi extension that extracts durable facts from completed sessions. 
 
 A normal session can also record a note with the `dream_note` tool. A note is an unverified lead for a future memory change. It does not prove its own claim. New sessions see pending notes next to the memory index. The next batch checks useful notes against source messages. See [Session notes](#session-notes).
 
+Claude Code, Codex, and Mistral Vibe use the same store through the `dream` command. `/dream` batches and `/dream-status` include their sessions. See [Dream memory in Claude Code, Codex, and Mistral Vibe](dream-claude-codex.md).
+
 ## Memory storage
 
 By default, the extension stores accepted memory in `~/.pi/agent/memory/`. Git provides version history and rollback. A memory file can use a `scope` field to show only in one project folder. See [Project scope](#project-scope).
 
-To use other folders, add `memory` to the `dream` object in `~/.pi/agent/settings.json`. Reload Pi after changing settings.
+Pi Dream has its own configuration file, `~/.pi/agent/dream.json`. It does not read `settings.json`. If `settings.json` still has a `dream` object and `dream.json` does not exist, Pi Dream stops with an error. Move the contents of that object to `dream.json`. A change to `dream.json` applies at once, without a reload.
+
+To use other folders, add `memory` to that file:
 
 ```json
-"dream": {
+{
   "memory": {
     "writeDir": "~/notes/memory_desktop",
     "readDirs": ["~/notes/memory_desktop", "~/notes/memory_laptop"]
@@ -21,7 +25,7 @@ To use other folders, add `memory` to the `dream` object in `~/.pi/agent/setting
 
 - `writeDir` is required when you set `memory`. New `/dream` batches and `/dream-check` use only this folder. Use paths relative to it for checks and `dream_note` references. Existing jobs keep their recorded destination.
 - `readDirs` lists the folders to index in normal sessions, in order. If you omit it, Pi reads `writeDir`. If you supply a list, include `writeDir` if you want to read it too. An empty list disables the file index. Duplicate paths appear once. Missing folders contribute no files. With multiple folders, each listed file includes its folder path. The size limits apply to the combined index.
-- Use absolute paths, `~/` for your home folder or paths relative to the Pi agent folder. `PI_DREAM_MEMORY_ROOT` overrides both settings with a single folder.
+- Use absolute paths, `~/` for your home folder or paths relative to the folder of `dream.json`. `PI_DREAM_MEMORY_ROOT` overrides both settings with a single folder.
 
 To version memory in an existing repository, use a dedicated subfolder on `master` with an existing commit. Do not put a nested `.git` there. Dream snapshots only that folder, publishes review branches in the containing repository and rejects changes outside the memory folder on apply. It does not rename the parent branch. Commit any existing memory files before the first batch. Keep the repository private. Moving an existing store also requires preserving accepted commit history and updating the `memoryRoot` in applied job manifests for evidence lookup.
 
@@ -39,7 +43,7 @@ A description can have up to 150 characters. `dream_memory_edit` rejects a new o
 
 Pi Dream stores jobs under `~/.pi/agent/dreams/jobs/<job-id>/`. A job contains its manifest, state, transcripts, findings, candidate files, write records, and worker logs. A candidate folder holds proposed memory files. It is not a Git repository or worktree.
 
-Pi Dream stores notes under `~/.pi/agent/dreams/inbox/<note-id>.json`. The `PI_DREAM_HOME` variable moves both folders.
+Pi Dream stores notes under `~/.pi/agent/dreams/inbox/<note-id>.json`. Set `dataDir` in `dream.json` to move both folders. The `PI_DREAM_HOME` variable overrides `dataDir`.
 
 ## Session notes
 
@@ -247,11 +251,11 @@ Existing jobs can contain candidate Git repositories from the earlier implementa
 
 ## Model and privacy
 
-Set `dream.workerModel` and `dream.orchestratorModel` in `~/.pi/agent/settings.json` to select separate models. Each setting falls back to `dream.model`, then to the active concrete model. If Pi Dream cannot select a concrete model for either role, it stops and asks you to set a model.
+Set `workerModel` and `orchestratorModel` in `~/.pi/agent/dream.json` to select separate models. Each setting falls back to `model`, then to the active concrete model. If Pi Dream cannot select a concrete model for either role, it stops and asks you to set a model.
 
 The worker model reads sessions and extracts findings. The orchestrator model reads findings and edits candidate memory. A new job manifest stores the worker model in `model` and the orchestrator model in the optional `orchestratorModel` field. Older jobs use `model` for both roles. A resumed job keeps its recorded models, even if you change the settings.
 
-`dream.orchestratorThinking` sets the reasoning level for consolidation and `/dream-check`. The default is `high`. Extraction and merge workers always request `high`. A resumed job uses its recorded level. Older jobs without a recorded level use `high`.
+`orchestratorThinking` sets the reasoning level for consolidation and `/dream-check`. The default is `high`. Extraction and merge workers always request `high`. A resumed job uses its recorded level. Older jobs without a recorded level use `high`.
 
 This example uses Terra for extraction and Astra 6.3 with medium reasoning for orchestration:
 
@@ -263,7 +267,7 @@ This example uses Terra for extraction and Astra 6.3 with medium reasoning for o
 }
 ```
 
-Workers start with `--no-extensions`. A worker cannot use a provider that an extension adds unless you load that extension. Set `dream.extensions` to a list of extension paths. The runner passes each path to the worker with `--extension`.
+Workers start with `--no-extensions`. A worker cannot use a provider that an extension adds unless you load that extension. Set `extensions` to a list of extension paths. The runner passes each path to the worker with `--extension`.
 
 ```json
 "dream": {

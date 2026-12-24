@@ -21,16 +21,19 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { FINDING_KINDS, listMarkdown, SUBJECT_LIMIT, STATEMENT_LIMIT, resolveMemoryPath } from "./worker-extension.ts";
+import { FINDING_KINDS, SUBJECT_LIMIT, STATEMENT_LIMIT, resolveMemoryPath } from "./worker-extension.ts";
 import {
   git, createSnapshot, publishJob, withLock,
   writeJson as atomicJson, assertMaster, reviewRef, jobDirectories,
-  loadProcessedSessions, markSessionsProcessed, reconcileJobs, availableSessions, DESCRIPTION_LIMIT, scopeMatches,
+  loadProcessedSessions, markSessionsProcessed, reconcileJobs, availableSessions, scopeMatches,
   mergeMaster, loadNotes, availableNotes, writeNote, isAncestor, memoryTreeEntries,
 } from "./store.mjs";
 
 import { buildSource, contentText, redactTranscript, sourcesHash, loadSources, parseTranscript } from "./sources.mjs";
 import { loadFormatter } from "./format-memory.mjs";
+import { buildMemoryIndex, buildNoteIndex, displayFolder, loadConfig, resolveConfig } from "./context.mjs";
+import { finishedSessions, listHarnessSessions, readHarnessEntries } from "./harness-sessions.mjs";
+export { buildMemoryIndex, buildNoteIndex } from "./context.mjs";
 export { redactTranscript } from "./sources.mjs";
 
 const DEFAULT_BATCH = 10;
@@ -107,32 +110,34 @@ type TranscriptInput = {
   entries: SessionEntry[];
 };
 
-function dreamHome(): string {
-  return process.env.PI_DREAM_HOME ?? join(homedir(), ".pi", "agent", "dreams");
-}
+export type DreamConfig = ReturnType<typeof resolveConfig>;
 
-function memoryFolders(pi: ExtensionAPI) {
-  const override = process.env.PI_DREAM_MEMORY_ROOT;
-  const config = (pi.getSettings() as { dream?: { memory?: { writeDir?: unknown; readDirs?: unknown } } }).dream?.memory;
-  if (override !== undefined || config === undefined) {
-    const writeDir = resolve(override ?? join(homedir(), ".pi", "agent", "memory"));
-    return { writeDir, readDirs: [writeDir] };
+// Pi keeps its own configuration file, separate from Pi's settings and from other harnesses.
+function piConfig(pi: ExtensionAPI): DreamConfig {
+  const path = join(getAgentDir(), "dream.json");
+  const root = join(homedir(), ".pi", "agent");
+  const defaults = { dataDir: join(root, "dreams"), memory: { writeDir: join(root, "memory") } };
+  if (existsSync(path)) return loadConfig(path, defaults);
+  if ((pi.getSettings() as { dream?: unknown }).dream !== undefined) {
+    throw new Error(`Pi Dream no longer reads settings.json. Move the contents of its "dream" object to ${path}.`);
   }
-  const directory = (value: unknown) => {
-    if (typeof value !== "string" || !value.trim()) {
-      throw new Error("Set dream.memory.writeDir and each dream.memory.readDirs entry to a nonempty folder path.");
-    }
-    return value.startsWith("~/") ? join(homedir(), value.slice(1)) : resolve(getAgentDir(), value);
-  };
-  const writeDir = directory(config?.writeDir);
-  const reads = config.readDirs === undefined ? [writeDir] : config.readDirs;
-  if (!Array.isArray(reads)) throw new Error("Set dream.memory.readDirs to a list of folder paths.");
-  return { writeDir, readDirs: [...new Set(reads.map(directory))] };
+  return resolveConfig({}, dirname(path), defaults);
 }
 
-function displayFolder(root: string): string {
-  const home = homedir();
-  return root === home ? "~" : root.startsWith(`${home}${sep}`) ? `~${root.slice(home.length)}` : root;
+type Session = { id: string; path: string; cwd: string; created: Date; modified: Date; harness?: string };
+
+// Pi, Claude Code, and Codex sessions share one store. Harness sessions that can still continue stay out.
+async function listSessions(config: DreamConfig, cwd: string, all = false): Promise<{ sessions: Session[]; notices: string[] }> {
+  const inFolder = (folder?: string) => !!folder && scopeMatches(cwd, folder);
+  const pi = all ? (await SessionManager.listAll()).filter((session) => inFolder(session.cwd)) : await SessionManager.list(cwd);
+  const other = (await listHarnessSessions(config.dataDir))
+    .filter((session) => all ? inFolder(session.cwd) : resolve(session.cwd) === resolve(cwd));
+  const { finished, notices } = await finishedSessions(other, config.t3Database);
+  return { sessions: [...pi, ...finished], notices };
+}
+
+function sessionEntries(session: Session): SessionEntry[] {
+  return session.harness ? readHarnessEntries(session) as unknown as SessionEntry[] : SessionManager.open(session.path).getBranch();
 }
 
 function gitCommit(cwd: string, message: string): void {
@@ -197,43 +202,6 @@ export function buildTranscript(input: TranscriptInput): string {
     lines.push("", header, text);
   }
   return `${lines.join("\n")}\n`;
-}
-
-export function buildMemoryIndex(root: string | string[], fileLimit: number, characterLimit: number, cwd = process.cwd()): string {
-  const roots = Array.isArray(root) ? root : [root];
-  const entries = roots.flatMap((folder) => listMarkdown(folder)
-    .filter((entry) => scopeMatches(entry.scope, cwd))
-    .map((entry) => ({ ...entry, path: roots.length > 1 ? join(displayFolder(folder), entry.path) : entry.path })));
-  if (entries.length === 0) return "No accepted dream memory exists.";
-  let result = "Accepted dream memory files:\n";
-  let shown = 0;
-  for (const entry of entries.slice(0, fileLimit)) {
-    const description = entry.description.length > DESCRIPTION_LIMIT
-      ? `${entry.description.slice(0, DESCRIPTION_LIMIT - 3)}...`
-      : entry.description;
-    const line = `- ${entry.path}: ${description}\n`;
-    if (result.length + line.length > characterLimit) break;
-    result += line;
-    shown += 1;
-  }
-  if (shown < entries.length) {
-    result += `${entries.length - shown} more file(s) are not listed. Search them with rg.\n`;
-  }
-  return result.trimEnd();
-}
-
-export function buildNoteIndex(notes: Note[], noteLimit: number, characterLimit: number): string {
-  if (notes.length === 0) return "";
-  let result = "Pending memory notes (not yet consolidated). Past sessions proposed these. They are not accepted memory.\n";
-  let shown = 0;
-  for (const note of notes.slice(0, noteLimit)) {
-    const line = `- [${note.kind}] ${note.subject}: ${note.statement.replace(/\s+/g, " ")}\n`;
-    if (result.length + line.length > characterLimit) break;
-    result += line;
-    shown += 1;
-  }
-  if (shown < notes.length) result += `${notes.length - shown} more note(s) are not listed.\n`;
-  return result.trimEnd();
 }
 
 export function initializeMemoryStore(root: string): void {
@@ -331,9 +299,8 @@ function writeState(jobDir: string, state: JobState): void {
   atomicJson(join(jobDir, "state.json"), state);
 }
 
-function selectModel(pi: ExtensionAPI, ctx: ExtensionContext, role: "workerModel" | "orchestratorModel"): string | null {
-  const settings = pi.getSettings() as { dream?: { model?: unknown; workerModel?: unknown; orchestratorModel?: unknown } };
-  const configured = settings.dream?.[role] ?? settings.dream?.model;
+function selectModel(config: Partial<DreamConfig>, ctx: ExtensionContext, role: "workerModel" | "orchestratorModel"): string | null {
+  const configured = config[role] ?? config.model;
   if (configured !== undefined) {
     if (typeof configured !== "string" || !/^[^/\s]+\/\S+$/.test(configured)) return null;
     const [provider, ...idParts] = configured.split("/");
@@ -346,23 +313,14 @@ function selectModel(pi: ExtensionAPI, ctx: ExtensionContext, role: "workerModel
   return null;
 }
 
-function selectOrchestratorThinking(pi: ExtensionAPI): string {
-  const settings = pi.getSettings() as { dream?: { orchestratorThinking?: unknown } };
-  const level = settings.dream?.orchestratorThinking;
+function selectOrchestratorThinking(config: DreamConfig): string {
+  const level = config.orchestratorThinking;
   if (level === undefined) return "high";
   const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   if (typeof level !== "string" || !levels.includes(level)) {
-    throw new Error(`Set dream.orchestratorThinking to one of these levels: ${levels.join(", ")}.`);
+    throw new Error(`Set orchestratorThinking to one of these levels: ${levels.join(", ")}.`);
   }
   return level;
-}
-
-// Worker runs use --no-extensions, so providers from extensions must load explicitly.
-function workerExtensions(pi: ExtensionAPI): string[] {
-  const value = (pi.getSettings() as { dream?: { extensions?: unknown } }).dream?.extensions;
-  if (!Array.isArray(value)) return [];
-  return value.filter((path): path is string => typeof path === "string" && path.length > 0)
-    .map((path) => path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : resolve(getAgentDir(), path));
 }
 
 function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error" = "info"): void {
@@ -382,19 +340,22 @@ function projectCoverage(home: string, cwd: string, sessions: Array<{ id: string
 
 type SourceSnapshot = ReturnType<typeof buildSource>;
 
-async function collectNoteSources(notes: Note[], sessions: SourceSnapshot[], cwd: string) {
+async function collectNoteSources(notes: Note[], sessions: SourceSnapshot[], cwd: string, home: string) {
   const byId = new Map(sessions.map((source) => [source.sessionId, source]));
   const listings = new Map<string, Awaited<ReturnType<typeof SessionManager.list>>>();
+  // A note can come from a thread that is still open, so this list has no idle limit.
+  let harness: Session[] | undefined;
   const warnings: string[] = [];
   for (const note of notes) {
     if (byId.has(note.sessionId)) continue;
     const folder = note.cwd ?? cwd;
     try {
       if (!listings.has(folder)) listings.set(folder, await SessionManager.list(folder));
-      const session = listings.get(folder)!.find((item) => item.id === note.sessionId);
+      const session: Session | undefined = listings.get(folder)!.find((item) => item.id === note.sessionId)
+        ?? (harness ??= await listHarnessSessions(home)).find((item) => item.id === note.sessionId);
       if (!session) throw new Error("Source session is unavailable.");
       byId.set(session.id, buildSource({ sessionId: session.id, cwd: session.cwd,
-        created: session.created.toISOString(), entries: SessionManager.open(session.path).getBranch() }));
+        created: session.created.toISOString(), entries: sessionEntries(session) }));
     } catch {
       warnings.push(`Note ${note.id}: source session ${note.sessionId} is unavailable.`);
     }
@@ -461,14 +422,14 @@ function collectReviewSources(home: string, root: string, paths: string[]) {
   return { version: 1, sessions: [...sources.values()], warnings };
 }
 
-async function startCheck(pi: ExtensionAPI, args: string, ctx: ExtensionContext): Promise<void> {
+async function startCheck(config: DreamConfig, args: string, ctx: ExtensionContext): Promise<void> {
   const tokens = args.trim().split(/\s+/).filter(Boolean);
   const all = tokens[0] === "--all";
   if (!tokens.length || (tokens.includes("--all") && (!all || tokens.length !== 1))) {
     throw new Error("Usage: /dream-check --all or /dream-check <file.md> [file.md ...]");
   }
   await loadFormatter();
-  const { writeDir: root } = memoryFolders(pi);
+  const { writeDir: root } = config;
   assertMaster(root);
   const paths = all ? memoryTreeEntries(root).map((entry) => entry.path)
     : [...new Set(tokens.map((path) => path.replace(/^@/, "")))];
@@ -476,11 +437,11 @@ async function startCheck(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
   for (const path of paths) {
     if (!existsSync(resolveMemoryPath(root, path))) throw new Error(`The memory file does not exist: ${path}`);
   }
-  const model = selectModel(pi, ctx, "orchestratorModel");
-  if (!model) return notify(ctx, "Set dream.orchestratorModel or dream.model to a concrete provider/model value.", "error");
+  const model = selectModel(config, ctx, "orchestratorModel");
+  if (!model) return notify(ctx, "Set orchestratorModel or model to a concrete provider/model value.", "error");
   if (!ctx.hasUI) return notify(ctx, "Pi Dream needs an interactive confirmation.", "error");
-  const home = dreamHome();
-  const orchestratorThinking = selectOrchestratorThinking(pi);
+  const home = config.dataDir;
+  const orchestratorThinking = selectOrchestratorThinking(config);
   const sources = collectReviewSources(home, root, paths);
   const approved = await ctx.ui.confirm("Check Pi Dream memory?", [
     `Memory folder: ${root}`,
@@ -505,7 +466,7 @@ async function startCheck(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
       version: 2, id, cwd: ctx.cwd, createdAt: new Date().toISOString(), model, orchestratorModel: model, orchestratorThinking,
       concurrency: 1, memoryRoot: root, candidateRoot, jobDir,
       workerExtension: join(dirname(fileURLToPath(import.meta.url)), "worker-extension.ts"),
-      extensions: workerExtensions(pi), sessionIds: [], noteIds: [], transcripts: [], reviewPaths: paths, base,
+      extensions: config.extensions, sessionIds: [], noteIds: [], transcripts: [], reviewPaths: paths, base,
       sourcesHash: sourcesHash(readFileSync(join(jobDir, "sources.json"), "utf8")),
     };
     atomicJson(join(jobDir, "manifest.json"), manifest);
@@ -516,28 +477,27 @@ async function startCheck(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
   });
 }
 
-async function startDream(pi: ExtensionAPI, args: string, ctx: ExtensionContext): Promise<void> {
+async function startDream(config: DreamConfig, args: string, ctx: ExtensionContext): Promise<void> {
   const { all, count } = parseDreamArgs(args);
-  const { writeDir: root } = memoryFolders(pi);
+  const { writeDir: root } = config;
   await loadFormatter();
-  const model = selectModel(pi, ctx, "workerModel");
-  const orchestratorModel = selectModel(pi, ctx, "orchestratorModel");
-  const orchestratorThinking = selectOrchestratorThinking(pi);
+  const model = selectModel(config, ctx, "workerModel");
+  const orchestratorModel = selectModel(config, ctx, "orchestratorModel");
+  const orchestratorThinking = selectOrchestratorThinking(config);
   if (!model || !orchestratorModel) {
-    notify(ctx, "Set dream.workerModel and dream.orchestratorModel, or their dream.model default, to concrete provider/model values.", "error");
+    notify(ctx, "Set workerModel and orchestratorModel, or their model default, to concrete provider/model values.", "error");
     return;
   }
   if (!ctx.hasUI) {
     notify(ctx, "Pi Dream needs an interactive confirmation.", "error");
     return;
   }
-  const home = dreamHome();
+  const home = config.dataDir;
   // With --all, sessions and notes from sub-folders of the working directory also qualify.
   const inFolder = (cwd?: string) => !!cwd && scopeMatches(ctx.cwd, cwd);
   const folder = all ? `${ctx.cwd} and its sub-folders` : ctx.cwd;
-  const listed = (all ? (await SessionManager.listAll()).filter((session) => inFolder(session.cwd))
-    : await SessionManager.list(ctx.cwd))
-    .sort((a, b) => a.modified.getTime() - b.modified.getTime());
+  const { sessions, notices } = await listSessions(config, ctx.cwd, all);
+  const listed = sessions.sort((a, b) => a.modified.getTime() - b.modified.getTime());
   const pendingNotes = () => (all
     ? (availableNotes(home) as Note[]).filter((note) => scopeMatches(note.cwd, ctx.cwd) || inFolder(note.cwd))
     : availableNotes(home, ctx.cwd) as Note[]);
@@ -546,7 +506,7 @@ async function startDream(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
     proposedNotes: pendingNotes().slice(0, MAX_NOTES),
   }));
   if (!proposed.length && !proposedNotes.length) {
-    notify(ctx, `No unprocessed, unreserved sessions or notes exist for ${folder}.`);
+    notify(ctx, `No unprocessed, unreserved sessions or notes exist for ${folder}.${notices.map((notice) => `\n${notice}`).join("")}`);
     return;
   }
   const approved = await ctx.ui.confirm(
@@ -556,15 +516,16 @@ async function startDream(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
       `Findings, source messages from selected sessions and notes, and candidate memory will go to orchestrator model ${orchestratorModel} (${orchestratorThinking} reasoning).`,
       `Memory folder: ${root}`,
       `Up to ${DEFAULT_CONCURRENCY} worker(s) will run at once.`,
+      ...notices,
     ].join("\n"),
   );
   if (!approved) return;
   const prepared = proposed.map((session) => {
     const input = { sessionId: session.id, cwd: session.cwd || ctx.cwd,
-      created: session.created.toISOString(), entries: SessionManager.open(session.path).getBranch() };
+      created: session.created.toISOString(), entries: sessionEntries(session) };
     return { session, text: buildTranscript(input), source: buildSource(input) };
   });
-  const sources = await collectNoteSources(proposedNotes, prepared.map((item) => item.source), ctx.cwd);
+  const sources = await collectNoteSources(proposedNotes, prepared.map((item) => item.source), ctx.cwd, home);
   await withLock(join(home, ".state-lock"), () => {
     const available = new Set(availableSessions(home, proposed).map((session: { id: string }) => session.id));
     const selected = prepared.filter(({ session }: { session: { id: string } }) => available.has(session.id));
@@ -599,7 +560,8 @@ async function startDream(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
       version: 2, id, cwd: ctx.cwd, createdAt: new Date().toISOString(), model, orchestratorModel, orchestratorThinking, concurrency,
       memoryRoot: root, candidateRoot, jobDir,
       workerExtension: join(dirname(fileURLToPath(import.meta.url)), "worker-extension.ts"),
-      extensions: workerExtensions(pi),
+      // Workers use --no-extensions, so providers from extensions must load explicitly.
+      extensions: config.extensions,
       sessionIds: transcripts.map((transcript) => transcript.sessionId),
       noteIds: notes.map((note) => note.id), transcripts, base, sourcesHash: sourceHash,
     };
@@ -668,8 +630,8 @@ function assertResumable(home: string, jobDir: string, ownsRunnerLock = false): 
   }
 }
 
-async function resumeDream(args: string, ctx: ExtensionContext): Promise<void> {
-  const home = dreamHome();
+async function resumeDream(config: DreamConfig, args: string, ctx: ExtensionContext): Promise<void> {
+  const home = config.dataDir;
   const dir = selectJob(home, args);
   if (!dir) return notify(ctx, "No Pi Dream job exists.");
   if (!ctx.hasUI) return notify(ctx, "Pi Dream needs an interactive confirmation.", "error");
@@ -796,6 +758,12 @@ function jobProgress(jobDir: string, state: JobState): string {
 }
 
 export default function piDream(pi: ExtensionAPI): void {
+  registerDream(pi, () => piConfig(pi));
+}
+
+/** Registers the commands. `readConfig` runs for each use, so a changed file applies at once. */
+export function registerDream(pi: ExtensionAPI, readConfig: () => DreamConfig): void {
+  const dreamHome = () => readConfig().dataDir;
   let statusTimer: ReturnType<typeof setInterval> | undefined;
   const notifiedFailures = new Set<string>();
   const stopStatus = () => {
@@ -846,10 +814,10 @@ export default function piDream(pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", (event, ctx) => {
-    const { readDirs } = memoryFolders(pi);
+    const { readDirs, dataDir } = readConfig();
     const cwd = ctx?.cwd ?? process.cwd();
     let notes: Note[] = [];
-    try { notes = loadNotes(dreamHome(), cwd) as Note[]; } catch {}
+    try { notes = loadNotes(dataDir, cwd) as Note[]; } catch {}
     event.systemPromptOptions.sections["dream-memory"] = [
       ...readDirs.map((dir) => `Accepted memory folder: ${displayFolder(dir)}`),
       "Use accepted memory when it can help with a user preference, project fact, or repeated procedure.",
@@ -888,24 +856,24 @@ export default function piDream(pi: ExtensionAPI): void {
 
   pi.registerCommand("dream", {
     description: "Start a reviewed background memory batch: /dream [--all] [count]",
-    handler: (args, ctx) => startDream(pi, args, ctx),
+    handler: async (args, ctx) => startDream(readConfig(), args, ctx),
   });
 
   pi.registerCommand("dream-check", {
     description: "Check memory: /dream-check --all or /dream-check <file.md> [file.md ...]",
-    handler: (args, ctx) => startCheck(pi, args, ctx),
+    handler: async (args, ctx) => startCheck(readConfig(), args, ctx),
   });
 
   pi.registerCommand("dream-resume", {
     description: "Resume unfinished work: /dream-resume [job-id]",
-    handler: (args, ctx) => resumeDream(args, ctx),
+    handler: async (args, ctx) => resumeDream(readConfig(), args, ctx),
   });
 
   pi.registerCommand("dream-status", {
     description: "Show project coverage and worker progress: /dream-status [job-id]",
     handler: async (args, ctx) => {
       const id = args.trim();
-      const sessions = id ? undefined : await SessionManager.list(ctx.cwd);
+      const { sessions, notices = [] } = id ? {} : await listSessions(readConfig(), ctx.cwd);
       return withLock(join(dreamHome(), ".state-lock"), () => {
         reconcileJobs(dreamHome());
         const dirs = id ? [selectJob(dreamHome(), id)!] : jobDirectories(dreamHome());
@@ -916,7 +884,7 @@ export default function piDream(pi: ExtensionAPI): void {
         });
         const coverage = sessions ? projectCoverage(dreamHome(), ctx.cwd, sessions) : undefined;
         const notes = sessions ? `Pending notes for ${ctx.cwd}: ${availableNotes(dreamHome(), ctx.cwd).length} available.` : undefined;
-        notify(ctx, [coverage, notes, ...rows].filter(Boolean).join("\n"));
+        notify(ctx, [coverage, ...notices, notes, ...rows].filter(Boolean).join("\n"));
       });
     },
   });
@@ -991,5 +959,5 @@ export const __test__ = {
   applyReviewBranch, buildMemoryIndex, buildNoteIndex, buildTranscript, createCandidateSnapshot,
   initializeMemoryStore, loadProcessedSessions, markSessionsProcessed,
   parseBatchCount, parseDreamArgs, redactTranscript, availableSessions, reconcileJobs, publishJob,
-  selectJob, selectModel, workerExtensions, clipMiddle, scopeMatches, assertResumable, collectReviewSources, collectNoteSources,
+  selectJob, selectModel, clipMiddle, scopeMatches, assertResumable, collectReviewSources, collectNoteSources,
 };

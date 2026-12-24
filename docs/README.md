@@ -9,6 +9,7 @@
 - [Pi recap](pi-recap.md) — three-line recap behavior, model configuration, privacy, installation, and validation.
 - [Pi work summary](pi-work-summary.md) — grouped tool activity, elapsed time, model settings, privacy, installation, and validation.
 - [Pi Dream](pi-dream.md) — Markdown memory, session batches, review, privacy, installation, and validation.
+- [Dream memory in Claude Code, Codex, and Mistral Vibe](dream-claude-codex.md) — shared memory hook, notes, batches, worktrees, installation, and limits.
 - [Efficient Pi setup](pi-efficient-setup.md) — prompt cache rules, tool timeout, small context window test, and cache check.
 - [Pi Freehand setup](pi-freehand-iter-setup.md) — step-by-step setup of Pi with the freehand approach, for a new machine.
 - [Pi Freehand](pi-freehand.md) — editable context, freehand system prompt, meter, context warning, and measured results.

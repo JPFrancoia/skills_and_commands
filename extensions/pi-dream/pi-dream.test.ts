@@ -47,8 +47,12 @@ const dreamHome = join(tempRoot, "dream-home");
 const memoryRoot = join(tempRoot, "memory");
 process.env.PI_DREAM_HOME = dreamHome;
 process.env.PI_DREAM_MEMORY_ROOT = memoryRoot;
+process.env.CLAUDE_CONFIG_DIR = join(tempRoot, "claude");
+process.env.CODEX_HOME = join(tempRoot, "codex");
+process.env.VIBE_HOME = join(tempRoot, "vibe");
 
-const { default: piDream, __test__: dreamTest } = await import("./index.ts");
+const { registerDream, __test__: dreamTest } = await import("./index.ts");
+const { resolveConfig } = await import("./context.mjs");
 const { default: workerExtension, __test__: workerTest } = await import(
   "./worker-extension.ts"
 );
@@ -157,7 +161,7 @@ try {
 
   const unavailableFormatter = join(tempRoot, "formatter-without-dependency");
   mkdirSync(unavailableFormatter);
-  for (const name of ["format-memory.mjs", "store.mjs", "sources.mjs", "review.mjs"]) {
+  for (const name of ["format-memory.mjs", "context.mjs", "harness-sessions.mjs", "store.mjs", "sources.mjs", "review.mjs"]) {
     writeFileSync(join(unavailableFormatter, name), readFileSync(new URL(`./${name}`, import.meta.url)));
   }
   assert.throws(() => execFileSync(process.execPath, [join(unavailableFormatter, "format-memory.mjs"), formatRoot], {
@@ -414,9 +418,10 @@ try {
     'import { existsSync } from "node:fs";',
     `process.env.PI_DREAM_HOME = ${JSON.stringify(join(unavailableFormatter, "home"))};`,
     `process.env.PI_DREAM_MEMORY_ROOT = ${JSON.stringify(formatRoot)};`,
-    'const { default: piDream } = await import("./index.ts");',
+    'const { registerDream } = await import("./index.ts");',
+    'const { resolveConfig } = await import("./context.mjs");',
     'const commands = new Map();',
-    'piDream({ registerCommand: (name, options) => commands.set(name, options), registerTool() {}, on() {}, getSettings: () => ({ dream: { model: "test/model" } }) });',
+    'registerDream({ registerCommand: (name, options) => commands.set(name, options), registerTool() {}, on() {} }, () => resolveConfig({ model: "test/model" }, "/"));',
     'const ctx = { cwd: process.cwd(), hasUI: true, modelRegistry: { find: () => ({ api: "test" }) }, ui: { confirm: async () => assert.fail("No confirmation is expected."), notify() {} } };',
     'for (const [name, args] of [["dream", ""], ["dream", "--all"], ["dream-check", "--all"]]) {',
     '  await assert.rejects(commands.get(name).handler(args, ctx), /Run npm ci in the pi-dream package directory/);',
@@ -643,11 +648,9 @@ try {
     model: { provider: "active", id: "current", api: "test" },
     modelRegistry: { find: (provider: string) => provider === "virtual" ? { api: "pi-virtual" } : undefined },
   } as unknown as ExtensionContext;
-  const selectModels = (dream: Record<string, unknown>, ctx = modelContext) => {
-    const api = { getSettings: () => ({ dream }) } as unknown as ExtensionAPI;
-    return ["workerModel", "orchestratorModel"].map((role) =>
-      dreamTest.selectModel(api, ctx, role as "workerModel" | "orchestratorModel"));
-  };
+  const selectModels = (config: Record<string, unknown>, ctx = modelContext) =>
+    ["workerModel", "orchestratorModel"].map((role) =>
+      dreamTest.selectModel(config, ctx, role as "workerModel" | "orchestratorModel"));
   assert.deepEqual(selectModels({}), ["active/current", "active/current"]);
   assert.deepEqual(selectModels({ model: "default/model" }), ["default/model", "default/model"]);
   assert.deepEqual(selectModels({ model: "default/model", workerModel: "pool/model" }), ["pool/model", "default/model"]);
@@ -677,11 +680,8 @@ try {
     on(name: string, handler: Function) {
       events.set(name, handler);
     },
-    getSettings() {
-      return { dream: dreamSettings };
-    },
   } as unknown as ExtensionAPI;
-  piDream(pi);
+  registerDream(pi, () => resolveConfig(dreamSettings, tempRoot, { memory: { writeDir: join(homedir(), ".pi", "agent", "memory") } }));
   assert.deepEqual([...commands.keys()].sort(), [
     "dream",
     "dream-apply",
@@ -805,7 +805,7 @@ try {
     process.env.PI_DREAM_PI_BIN = rolePi;
     dreamSettings = { model: "default/model", workerModel: "pool/model", orchestratorModel: "other/orchestrator",
       orchestratorThinking: "invalid" };
-    await assert.rejects(commands.get("dream")!.handler("1", { ...modelContext, cwd: tempRoot, hasUI: true }), /dream.orchestratorThinking/);
+    await assert.rejects(commands.get("dream")!.handler("1", { ...modelContext, cwd: tempRoot, hasUI: true }), /orchestratorThinking/);
     dreamSettings.orchestratorThinking = "medium";
     SessionManager.list = async () => [{
       id: "role-session", path: join(tempRoot, "role-session.jsonl"), cwd: tempRoot,
@@ -853,10 +853,8 @@ try {
     else process.env.PI_DREAM_PI_BIN = savedRolePiBin;
   }
 
-  assert.deepEqual(dreamTest.workerExtensions(pi), []);
-  const extensionPaths = dreamTest.workerExtensions({
-    getSettings: () => ({ dream: { extensions: ["~/gateway/index.ts", "/abs/provider.ts", 3, ""] } }),
-  } as unknown as ExtensionAPI);
+  assert.deepEqual(resolveConfig({}, tempRoot).extensions, []);
+  const extensionPaths = resolveConfig({ extensions: ["~/gateway/index.ts", "/abs/provider.ts", 3, ""] }, tempRoot).extensions;
   assert.deepEqual(extensionPaths, [join(homedir(), "gateway/index.ts"), "/abs/provider.ts"]);
   const args = runnerTest.workerArgs({ workerExtension: "/w.ts", extensions: extensionPaths, model: "p/m" });
   assert.deepEqual(args.slice(args.indexOf("--extension"), args.indexOf("--tools")), [

@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import piDream, { applyReviewBranch, createCandidateSnapshot, initializeMemoryStore } from "./index.ts";
+import piDream, { applyReviewBranch, createCandidateSnapshot, initializeMemoryStore, registerDream } from "./index.ts";
+import { resolveConfig } from "./context.mjs";
 import { git, mergeMaster, publishJob, writeJson } from "./store.mjs";
 
 const temp = mkdtempSync(join(tmpdir(), "dream-folders-"));
@@ -33,12 +34,11 @@ try {
   let memory: Record<string, unknown> = { writeDir: memoryRoot, readDirs: [other, memoryRoot, other] };
   const events = new Map<string, Function>();
   const commands = new Map<string, Function>();
-  piDream({
-    getSettings: () => ({ dream: { memory, model: "test/model" } }),
+  registerDream({
     on: (name: string, handler: Function) => events.set(name, handler),
     registerCommand: (name: string, command: { handler: Function }) => commands.set(name, command.handler),
     registerTool() {},
-  } as unknown as ExtensionAPI);
+  } as unknown as ExtensionAPI, () => resolveConfig({ memory, model: "test/model" }, temp));
   const prompt = () => {
     const sections: Record<string, string> = {};
     events.get("before_agent_start")!({ systemPromptOptions: { sections } }, { cwd: repo });
@@ -63,6 +63,28 @@ try {
   assert.throws(prompt, /readDirs/);
   memory = { readDirs: [other] };
   assert.throws(prompt, /writeDir/);
+
+  // Pi reads dream.json in its agent folder, and names the file when settings.json still has the old object.
+  const agent = join(temp, "agent-dir");
+  mkdirSync(agent);
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  let settings = {};
+  const piEvents = new Map<string, Function>();
+  piDream({ getSettings: () => settings, on: (name: string, handler: Function) => piEvents.set(name, handler),
+    registerCommand() {}, registerTool() {} } as unknown as ExtensionAPI);
+  const piPrompt = () => {
+    const sections: Record<string, string> = {};
+    piEvents.get("before_agent_start")!({ systemPromptOptions: { sections } }, { cwd: repo });
+    return sections["dream-memory"];
+  };
+  assert.match(piPrompt(), /^Accepted memory folder: ~\/\.pi\/agent\/memory\n/);
+  settings = { dream: { model: "test/model" } };
+  assert.throws(piPrompt, /Move the contents of its "dream" object to .*agent-dir\/dream\.json/);
+  writeJson(join(agent, "dream.json"), { memory: { writeDir: "../work" } });
+  assert.ok(piPrompt().startsWith(`Accepted memory folder: ${join(temp, "work")}\n`));
+  if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
 
   function proposal(id: string) {
     const jobDir = join(temp, id);
