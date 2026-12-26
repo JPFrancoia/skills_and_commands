@@ -8,6 +8,14 @@ It contains only the footer feature from `@latentminds/pi-quotas`. It does not a
 
 The extension refreshes the footer every 60 seconds and after each turn.
 
+With `pi-sidebar`, the existing quota bar has a white vertical tick for even pace. Its position is the percentage of the quota period still left: halfway to reset, the tick is at 50%. A fill beyond the tick means slower use than even pace; a fill short of it means faster use.
+
+The tick follows the same window as the bar: the lowest displayed remaining percentage, or the sidebar's weekly account window for direct Codex selections. Rounded ties use the first window. Missing, invalid, or expired timing hides the tick. Synthetic weekly credits have no tick because their timestamp describes a partial daily refill, not a full quota reset. The bar width, colors, and footer text do not change.
+
+The sidebar reads a session-scoped `pi-quotas-usage:meter` snapshot containing the current status and selected window's remaining percentage, reset timestamp in milliseconds, and duration in seconds. It uses the timing only when the snapshot matches the displayed status. No credentials or raw provider responses are sent through this event. The tick moves on sidebar redraws; quota values keep their normal refresh interval. Legacy text-only quota sources have no timing tick.
+
+Reload both updated extensions with `/reload` in each open Pi session.
+
 For a virtual model, the footer follows the provider that handles the assistant request. A new virtual session shows no quota before the first provider response.
 
 The extension clears old results after a provider change. It also rejects results from an old session or provider.

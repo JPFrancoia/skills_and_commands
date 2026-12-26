@@ -50,6 +50,10 @@ The context-edit count includes accepted Freehand replacements, not individual d
 
 The bars use 14 cells when space permits. Partial blocks show small percentages instead of rounding them to an empty bar. Context shows the percentage used and token counts. Quota shows the percentage remaining.
 
+A white vertical tick inside the quota bar marks even pace: the percentage that should remain if use is spread evenly until reset. For example, with 1.5 days left in a seven-day period, it sits near 21%. Fill beyond the tick means slower use; fill short of it means faster use. The tick replaces one cell, so the bar keeps its width. Its position moves on redraws without waiting for a quota fetch.
+
+For direct Codex, the tick uses the weekly account window's actual duration and reset. Otherwise, `pi-quotas-usage-status` supplies timing for the lowest displayed remaining percentage; rounded ties use the first window. The sidebar reads a synchronous, session-scoped `pi-quotas-usage:meter` snapshot and checks that it matches the current footer text. Unknown, invalid, or expired timing hides the tick. Synthetic weekly credits have no tick because their timestamp describes a partial daily refill, not a full quota reset. Other text-only quota sources keep their existing bars without a tick. Reload both updated extensions with `/reload`.
+
 For virtual models, the arrow shows the physical model and thinking level of the latest successful response. Failed and aborted responses do not replace that route. Without a successful response, the model line shows only the selection. Physical model selections do not show an arrow.
 
 Existing `pi-quotas-usage` text appears beside the quota bar. Token-status text appears beneath it. These indicators retain their colors and refresh behavior. The quota line omits the healthy `cap:OK` marker, including colored versions. It retains `cap:REACHED` warnings.
@@ -160,6 +164,8 @@ The dashboard redesign also passed layout checks at widths 20, 40, 53, and 80, i
 Session-card checks covered virtual-model replay, the selected and routed thinking levels, quota placement, reload, and narrow-window hiding. They used synthetic responses and quota statuses without model requests. Dark and light screenshots are under `/tmp/pi-sidebar-session-card-proof/`.
 
 The compact two-bar layout passed adjacent tests and real Pi reload, width, hiding, and restoration checks. Dark and light screenshots were inspected. Synthetic fixtures and terminal captures are under `/tmp/pi-sidebar-simple-bars-proof/`. No live model request was needed.
+
+The even-pace tick passed both adjacent quota and sidebar test suites. Synthetic xterm fixtures were visually inspected for slower use, faster use, period start, and expired timing. The captures are under `/tmp/pi-quota-pace-proof/`. This check did not reload a live Pi session or make model or provider requests.
 
 Original trial captures are under `/tmp/pi-sidebar-proof/`. Dashboard captures and screenshots are under `/tmp/pi-sidebar-dashboard-proof/`. These files are temporary. The compact layout retains the same fullscreen risks.
 

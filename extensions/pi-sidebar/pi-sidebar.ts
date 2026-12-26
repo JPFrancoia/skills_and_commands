@@ -17,6 +17,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { fetchOpenRequestCounts, parseRepos, type OpenRequestCount } from "../pi-open/repos.ts";
+import type { QuotaMeter, QuotaMeterSnapshot } from "../pi-quotas-usage-status/format-status.ts";
 
 const DEFAULT_WIDTH = 53;
 const MIN_MAIN_WIDTH = 70;
@@ -89,10 +90,7 @@ type FooterData = {
 	getExtensionStatuses(): ReadonlyMap<string, string>;
 };
 
-type CodexWeeklyQuota = {
-	remaining: number;
-	resetAt?: number;
-};
+type CodexWeeklyQuota = QuotaMeter;
 
 type SubagentRun = {
 	key: string;
@@ -120,6 +118,7 @@ type SidebarState = {
 	workedWorktrees: Set<string>;
 	context?: { tokens: number | null; contextWindow: number; percent: number | null };
 	codexWeeklyQuota?: CodexWeeklyQuota | null;
+	quotaMeterSnapshot?: QuotaMeterSnapshot;
 	subagentRuns: Map<string, SubagentRun>;
 	asyncRunDirs: Map<string, string>;
 	rpcSubagentRuns: Map<string, SubagentRun>;
@@ -787,7 +786,7 @@ function parseCodexWeeklyQuota(payload: unknown): CodexWeeklyQuota | undefined {
 	const resetAt = weekly && typeof weekly.reset_at === "number" && Number.isFinite(weekly.reset_at)
 		? weekly.reset_at * 1_000
 		: undefined;
-	return { remaining: Math.max(0, Math.min(100, 100 - used)), resetAt };
+	return { remaining: Math.max(0, Math.min(100, 100 - used)), resetAt, windowSeconds: weekly!.limit_window_seconds as number };
 }
 
 async function fetchCodexWeeklyQuota(ctx: ExtensionContext): Promise<CodexWeeklyQuota | undefined> {
@@ -816,14 +815,30 @@ function formatQuotaReset(resetAt: number, now = Date.now()): string {
 		: `${Math.ceil(remaining / (60 * 60 * 1_000))}h`;
 }
 
-function usageBar(theme: Theme, value: number, width: number, filledIsBad = false): string {
+function evenPaceRemaining(quota: QuotaMeter | undefined, now = Date.now()): number | undefined {
+	const reset = quota?.resetAt;
+	const duration = (quota?.windowSeconds ?? 0) * 1_000;
+	if (reset === undefined || !Number.isFinite(reset) || !Number.isFinite(duration) || duration <= 0 || reset <= now) return undefined;
+	return Math.max(0, Math.min(100, ((reset - now) / duration) * 100));
+}
+
+function usageBar(theme: Theme, value: number, width: number, filledIsBad = false, pace?: number): string {
 	const units = Math.round((Math.max(0, Math.min(100, value)) / 100) * width * 8);
 	const filled = Math.floor(units / 8);
 	const partial = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"][units % 8]!;
 	const color = filledIsBad
 		? value >= 80 ? "error" : value >= 50 ? "warning" : "success"
 		: value <= 20 ? "error" : value <= 50 ? "warning" : "success";
-	return `${theme.fg(color, "█".repeat(filled) + partial)}${theme.fg("borderMuted", "░".repeat(width - filled - (partial ? 1 : 0)))}`;
+	const cells = "█".repeat(filled) + partial + "░".repeat(width - filled - (partial ? 1 : 0));
+	const marker = pace !== undefined && Number.isFinite(pace)
+		? Math.round((Math.max(0, Math.min(100, pace)) / 100) * (width - 1))
+		: -1;
+	const filledEnd = filled + (partial ? 1 : 0);
+	const paint = (start: number, end: number) =>
+		theme.fg(color, cells.slice(start, Math.max(start, Math.min(end, filledEnd)))) +
+		theme.fg("borderMuted", cells.slice(Math.max(start, filledEnd), end));
+	return marker < 0 ? paint(0, width)
+		: `${paint(0, marker)}\x1b[97m│\x1b[39m${paint(marker + 1, width)}`;
 }
 
 function padAnsi(text: string, width: number): string {
@@ -894,8 +909,8 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 		wrapTextWithAnsi(text, Math.max(1, width - labelWidth)).map((line, index) =>
 			`${theme.fg("muted", padAnsi(index === 0 ? label : "", labelWidth))}${line}`);
 	const barWidth = Math.min(14, Math.max(2, width - 22));
-	const meter = (label: string, value: number | null | undefined, text: string, filledIsBad = false) => {
-		const bar = value == null ? theme.fg("borderMuted", "░".repeat(barWidth)) : usageBar(theme, value, barWidth, filledIsBad);
+	const meter = (label: string, value: number | null | undefined, text: string, filledIsBad = false, pace?: number) => {
+		const bar = value == null ? theme.fg("borderMuted", "░".repeat(barWidth)) : usageBar(theme, value, barWidth, filledIsBad, pace);
 		const details = wrapTextWithAnsi(text, Math.max(1, width - 7 - barWidth));
 		return [
 			`${theme.fg("muted", label.padEnd(6))}${bar} ${details[0]}`,
@@ -910,6 +925,9 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 	const codex = model?.provider === "openai-codex";
 	const quota = codex ? state.codexWeeklyQuota : undefined;
 	const remaining = quota?.remaining ?? quotaRemaining(usageStatus);
+	const snapshot = state.quotaMeterSnapshot;
+	const meterQuota = quota ?? (snapshot?.status === statuses.get("pi-quotas-usage") ? snapshot?.meter : undefined);
+	const pace = remaining !== undefined ? evenPaceRemaining(meterQuota) : undefined;
 	const lines = [
 		...titleLines.map((line) => theme.fg("text", theme.bold(line))),
 		...row("model", theme.fg("accent", sanitizePlainText(modelLine))),
@@ -924,7 +942,7 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 	const quotaText = usageStatus || (quota
 		? theme.fg("text", `7d: ${theme.bold(`${Math.round(quota.remaining)}% left`)}${quota.resetAt === undefined ? "" : ` (in ${formatQuotaReset(quota.resetAt)})`}`)
 		: theme.fg("dim", "—"));
-	lines.push("", ...meter("quota", remaining, quotaText));
+	lines.push("", ...meter("quota", remaining, quotaText, false, pace));
 	if (codex && remaining === undefined) {
 		lines.push(...row("", theme.fg("warning", quota === undefined ? "Loading account quota…" : "Account quota unavailable")));
 	}
@@ -1210,6 +1228,8 @@ export const __test__ = {
 	codexAccountId,
 	computeSessionStats,
 	computeMainAgentStats,
+	evenPaceRemaining,
+	usageBar,
 	formatQuotaReset,
 	parseCodexWeeklyQuota,
 	quotaRemaining,
@@ -1270,7 +1290,14 @@ export default function sidebarExtension(pi: ExtensionAPI) {
 	let requestCountsRefreshedAt = 0;
 	let subagentRequestSequence = 0;
 
-	const statuses = () => footerData?.getExtensionStatuses() ?? new Map<string, string>();
+	const statuses = () => {
+		const request: { sessionId?: string; snapshot?: QuotaMeterSnapshot } = {
+			sessionId: state.ctx?.sessionManager.getSessionId(),
+		};
+		pi.events.emit("pi-quotas-usage:meter", request);
+		state.quotaMeterSnapshot = request.snapshot;
+		return footerData?.getExtensionStatuses() ?? new Map<string, string>();
+	};
 	const paint = () => compositor?.paint();
 	const updateTodos = (details: { tasks: TodoTask[] }, ctx: ExtensionContext) => {
 		const replayed = replayTodos(ctx.sessionManager.getBranch());

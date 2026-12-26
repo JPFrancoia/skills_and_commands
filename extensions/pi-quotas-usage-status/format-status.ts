@@ -4,6 +4,7 @@ import { getSeverityColor } from "./utils/quotas-severity.js";
 export type WindowStatus = {
   label: string;
   usedPercent: number;
+  windowSeconds?: number;
   severity: RiskSeverity;
   resetsAt: string | null;
   limited: boolean;
@@ -11,6 +12,22 @@ export type WindowStatus = {
   usedValue?: number;
   limitValue?: number;
 };
+
+/** Timing for the percentage window represented by the sidebar's single bar. */
+export type QuotaMeter = {
+  remaining: number;
+  resetAt?: number;
+  windowSeconds?: number;
+};
+
+export type QuotaMeterSnapshot = {
+  status?: string;
+  meter?: QuotaMeter;
+};
+
+const SYNTHETIC_LABELS = new Set([
+  "Credits / week", "Requests / 5h", "Search / hour", "Free Tool Calls / day",
+]);
 
 export interface ThemeLike {
   fg(color: string, text: string): string;
@@ -75,9 +92,6 @@ export function formatWindowStatus(theme: ThemeLike, w: WindowStatus): string {
 
   // Synthetic windows always use compact "remaining%" format
   // to match the pi-synthetic extension display
-  const SYNTHETIC_LABELS = new Set([
-    "Credits / week", "Requests / 5h", "Search / hour", "Free Tool Calls / day",
-  ]);
   const isSynthetic = SYNTHETIC_LABELS.has(w.label);
 
   let valueText: string;
@@ -104,4 +118,25 @@ export function formatWindowStatus(theme: ThemeLike, w: WindowStatus): string {
 
   const limitTag = w.limited ? theme.fg("error", " !") : "";
   return `${labelText}${valueText}${limitTag}`;
+}
+
+/** Match the footer's rounded percentages, excluding currency and count formats. */
+export function toQuotaMeter(windows: WindowStatus[]): QuotaMeter | undefined {
+  let selected: QuotaMeter | undefined;
+  for (const window of windows) {
+    if (!SYNTHETIC_LABELS.has(window.label) &&
+      (window.label === "Spend cap" ||
+        (window.isCurrency && window.usedValue != null && window.limitValue != null) ||
+        hasRealCounts(window))) continue;
+    if (!Number.isFinite(window.usedPercent)) continue;
+    const remaining = Math.max(0, Math.min(100, Math.round(100 - window.usedPercent)));
+    if (!selected || remaining < selected.remaining) {
+      selected = {
+        remaining,
+        resetAt: window.resetsAt ? new Date(window.resetsAt).getTime() : undefined,
+        windowSeconds: window.windowSeconds,
+      };
+    }
+  }
+  return selected;
 }

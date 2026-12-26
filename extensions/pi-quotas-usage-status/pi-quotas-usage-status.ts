@@ -13,7 +13,7 @@ import {
 	assessWindow,
 	formatTimeRemaining,
 } from "./utils/quotas-severity.js";
-import { formatWindowStatus, type WindowStatus } from "./format-status.js";
+import { formatWindowStatus, toQuotaMeter, type QuotaMeterSnapshot, type WindowStatus } from "./format-status.js";
 
 const SYNTHETIC_EXTENSIONS_REGISTER_EVENT = "synthetic:extensions:register";
 const EXTENSION_ID = "pi-quotas-usage";
@@ -93,6 +93,8 @@ export function toWindowStatus(window: QuotaWindow): WindowStatus {
 	return {
 		label: window.label,
 		usedPercent: window.usedPercent,
+		// A partial refill is not the end of the quota period.
+		windowSeconds: window.nextLabel === "Next regen" ? undefined : window.windowSeconds,
 		severity: assessWindow(window).severity,
 		resetsAt: window.resetsAt.getTime() > 0 ? window.resetsAt.toISOString() : null,
 		limited: window.limited ?? false,
@@ -121,8 +123,10 @@ export function createStatusRefresher(fetchQuotas: FetchProviderQuotas = fetchPr
 	let inFlight = false;
 	let queued = false;
 	let generation = 0;
+	let meterSnapshot: QuotaMeterSnapshot = {};
 
 	function deactivate(): void {
+		meterSnapshot = {};
 		if (refreshTimer) clearInterval(refreshTimer);
 		refreshTimer = undefined;
 		activeContext = undefined;
@@ -134,11 +138,15 @@ export function createStatusRefresher(fetchQuotas: FetchProviderQuotas = fetchPr
 	function setStatusSafely(
 		ctx: ExtensionContext | undefined,
 		text: string | undefined | ((current: ExtensionContext) => string | undefined),
+		windows: WindowStatus[] = [],
 	): boolean {
+		meterSnapshot = {};
 		if (!ctx) return false;
 		try {
 			if (!ctx.hasUI) return true;
-			ctx.ui.setStatus(EXTENSION_ID, typeof text === "function" ? text(ctx) : text);
+			const status = typeof text === "function" ? text(ctx) : text;
+			ctx.ui.setStatus(EXTENSION_ID, status);
+			meterSnapshot = { status, meter: toQuotaMeter(windows) };
 			return true;
 		} catch (error) {
 			if (isStaleContextError(error) && activeContext === ctx) deactivate();
@@ -169,7 +177,7 @@ export function createStatusRefresher(fetchQuotas: FetchProviderQuotas = fetchPr
 				return;
 			}
 			const windows = toStatusWindows(result.data.windows);
-			setStatusSafely(ctx, formatStatusForFooter(ctx, windows));
+			setStatusSafely(ctx, formatStatusForFooter(ctx, windows), windows);
 		} catch (error) {
 			if (isStaleContextError(error)) {
 				if (activeContext === ctx) deactivate();
@@ -186,6 +194,9 @@ export function createStatusRefresher(fetchQuotas: FetchProviderQuotas = fetchPr
 	}
 
 	return {
+		getMeterSnapshot(): QuotaMeterSnapshot {
+			return { ...meterSnapshot, meter: meterSnapshot.meter && { ...meterSnapshot.meter } };
+		},
 		async refreshFor(ctx: ExtensionContext, message?: MessageStartEvent["message"]): Promise<void> {
 			const provider = getContextProvider(ctx, message);
 			if (provider !== activeProvider) setStatusSafely(ctx, undefined);
@@ -218,6 +229,19 @@ export default function usageStatusExtension(pi: ExtensionAPI) {
 	const unsubscribeEventBusListeners: Array<() => void> = [];
 	let currentContext: ExtensionContext | undefined;
 	let syntheticUsageActive = false;
+
+	// Synchronous pull avoids startup ordering and stale pushed data after reload.
+	unsubscribeEventBusListeners.push(pi.events.on("pi-quotas-usage:meter", (raw) => {
+		const request = raw as { sessionId?: string; snapshot?: QuotaMeterSnapshot };
+		if (!request || !currentContext) return;
+		try {
+			if (request.sessionId === currentContext.sessionManager.getSessionId()) {
+				request.snapshot = refresher.getMeterSnapshot();
+			}
+		} catch (error) {
+			if (!isStaleContextError(error)) throw error;
+		}
+	}));
 
 	unsubscribeEventBusListeners.push(
 		pi.events.on(SYNTHETIC_EXTENSIONS_REGISTER_EVENT, (data: unknown) => {

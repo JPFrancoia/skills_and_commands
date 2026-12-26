@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { formatWindowStatus } from "./format-status.ts";
+import { formatWindowStatus, toQuotaMeter } from "./format-status.ts";
 import usageStatusExtension, {
 	createStatusRefresher,
 	formatStatus,
@@ -8,7 +8,7 @@ import usageStatusExtension, {
 	toStatusWindows,
 	toWindowStatus,
 } from "./pi-quotas-usage-status.ts";
-import { parseCodexUsage } from "./providers/providers.ts";
+import { parseCodexUsage, parseSyntheticUsage } from "./providers/providers.ts";
 import type { QuotasResult } from "./types/quotas.ts";
 
 function assistant(provider: string, api = "test"): any {
@@ -27,7 +27,7 @@ function createContext(provider: string, api = "test", branch: unknown[] = []) {
 			if (stale) throw new Error("This extension ctx is stale after session replacement or reload.");
 			return { provider, api };
 		},
-		sessionManager: { getBranch: () => branch },
+		sessionManager: { getBranch: () => branch, getSessionId: () => "session-1" },
 		modelRegistry: {
 			authStorage: {
 				get: () => undefined,
@@ -141,6 +141,58 @@ function createContext(provider: string, api = "test", branch: unknown[] = []) {
 }
 
 {
+	const base = { label: "5h", usedPercent: 25, severity: "none", resetsAt: "2026-12-26T20:00:00Z", limited: false, windowSeconds: 18_000 } as const;
+	assert.deepEqual(toQuotaMeter([base]), { remaining: 75, resetAt: Date.parse(base.resetsAt), windowSeconds: 18_000 });
+	assert.deepEqual(toQuotaMeter([base, { ...base, label: "7d", usedPercent: 80, windowSeconds: 604_800 }]),
+		{ remaining: 20, resetAt: Date.parse(base.resetsAt), windowSeconds: 604_800 });
+	assert.equal(toQuotaMeter([base, { ...base, usedPercent: 25.1, windowSeconds: 604_800 }])?.windowSeconds, 18_000, "rounded ties keep the first displayed window");
+	assert.equal(toQuotaMeter([{ ...base, usedValue: 7, limitValue: 300 }]), undefined);
+	assert.equal(toQuotaMeter([{ ...base, isCurrency: true, usedValue: 7, limitValue: 100 }]), undefined);
+	assert.equal(toQuotaMeter([{ ...base, label: "Spend cap" }]), undefined);
+	assert.equal(toQuotaMeter([{ ...base, usedPercent: NaN }]), undefined);
+	assert.equal(toQuotaMeter([{ ...base, label: "Credits / week", usedValue: 7, limitValue: 300 }])?.remaining, 75);
+	assert.equal(toQuotaMeter([{ ...base, resetsAt: null, windowSeconds: 0 }])?.resetAt, undefined);
+	assert.equal(toQuotaMeter([{ ...base, usedValue: 25, limitValue: 100 }])?.remaining, 75);
+	const synthetic = toStatusWindows(parseSyntheticUsage({
+		weeklyTokenLimit: { maxCredits: "$100", remainingCredits: "$20", percentRemaining: 20,
+			nextRegenAt: "2026-12-27T00:00:00Z", nextRegenCredits: "$14" },
+		search: { hourly: { limit: 100, requests: 10, renewsAt: "2026-12-26T20:00:00Z" } },
+	}));
+	assert.equal(toQuotaMeter(synthetic)?.remaining, 20, "partial-refill window still controls the fill");
+	assert.equal(toQuotaMeter(synthetic)?.windowSeconds, undefined, "daily regeneration is not a weekly reset");
+	assert.match(formatWindowStatus({ fg: (_color, text) => text }, synthetic[0]!), /week:20%/);
+}
+
+{
+	let fail = false;
+	const fetchQuotas = async (): Promise<QuotasResult> => fail
+		? { success: false, error: { kind: "network", message: "offline" } }
+		: { success: true, data: { provider: "openai-codex", windows: [{
+			provider: "openai-codex", label: "7d", usedPercent: 40,
+			resetsAt: new Date(Date.now() + 86_400_000), windowSeconds: 604_800, usedValue: 40, limitValue: 100,
+		}] } };
+	const refresher = createStatusRefresher(fetchQuotas as never);
+	const { ctx, statuses } = createContext("openai-codex");
+	await refresher.refreshFor(ctx);
+	const snapshot = refresher.getMeterSnapshot();
+	assert.equal(snapshot.status, statuses.at(-1));
+	assert.equal(snapshot.meter?.remaining, 60);
+	assert.equal(snapshot.meter?.windowSeconds, 604_800);
+	snapshot.meter!.remaining = 0;
+	assert.equal(refresher.getMeterSnapshot().meter?.remaining, 60, "snapshot is isolated");
+	fail = true;
+	await refresher.refreshFor(ctx);
+	assert.equal(refresher.getMeterSnapshot().meter, undefined, "errors clear timing");
+	fail = false;
+	await refresher.refreshFor(ctx);
+	await refresher.refreshFor(createContext("unsupported").ctx);
+	assert.equal(refresher.getMeterSnapshot().meter, undefined, "provider changes clear timing");
+	await refresher.refreshFor(ctx);
+	refresher.stop(ctx);
+	assert.equal(refresher.getMeterSnapshot().meter, undefined, "shutdown clears timing");
+}
+
+{
 	let finish: (result: QuotasResult) => void = () => undefined;
 	const fetchQuotas = () => new Promise<QuotasResult>((resolve) => {
 		finish = resolve;
@@ -169,6 +221,7 @@ function createContext(provider: string, api = "test", branch: unknown[] = []) {
 	await oldRefresh;
 	assert.equal(statuses.at(-1), undefined);
 	assert.equal(statuses.some((status) => status?.includes("75% left")), false);
+	assert.equal(refresher.getMeterSnapshot().meter, undefined);
 }
 
 {
@@ -203,6 +256,15 @@ function createContext(provider: string, api = "test", branch: unknown[] = []) {
 		assert.ok(extensionHandlers.has(event), `${event} handler registered`);
 	}
 	assert.ok(busHandlers.has("synthetic:extensions:register"));
+	assert.ok(busHandlers.has("pi-quotas-usage:meter"));
+	const unsupported = createContext("unsupported");
+	extensionHandlers.get("session_start")!({}, unsupported.ctx);
+	const request: any = { sessionId: "session-1" };
+	busHandlers.get("pi-quotas-usage:meter")!(request);
+	assert.deepEqual(request.snapshot, { status: undefined, meter: undefined });
+	const unrelated: any = { sessionId: "different-session" };
+	busHandlers.get("pi-quotas-usage:meter")!(unrelated);
+	assert.equal(unrelated.snapshot, undefined);
 
 	const { ctx } = createContext("unsupported");
 	extensionHandlers.get("session_shutdown")!({}, ctx);

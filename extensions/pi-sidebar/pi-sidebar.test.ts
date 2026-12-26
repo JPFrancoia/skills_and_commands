@@ -365,18 +365,42 @@ async function main(): Promise<void> {
 	assert.equal(__test__.codexAccountId("not-a-jwt"), undefined);
 	assert.deepEqual(__test__.parseCodexWeeklyQuota({
 		rate_limit: { primary_window: { used_percent: 17, limit_window_seconds: 604800, reset_at: 1_800_000_000 }, secondary_window: null },
-	}), { remaining: 83, resetAt: 1_800_000_000_000 });
+	}), { remaining: 83, resetAt: 1_800_000_000_000, windowSeconds: 604800 });
 	assert.deepEqual(__test__.parseCodexWeeklyQuota({
 		rate_limit: {
 			primary_window: { used_percent: 5, limit_window_seconds: 18000 },
 			secondary_window: { used_percent: 120, limit_window_seconds: 604800 },
 		},
-	}), { remaining: 0, resetAt: undefined });
+	}), { remaining: 0, resetAt: undefined, windowSeconds: 604800 });
 	assert.equal(__test__.parseCodexWeeklyQuota({
 		rate_limit: { primary_window: { used_percent: 10, limit_window_seconds: 18000 } },
 	}), undefined);
 	assert.equal(__test__.formatQuotaReset(6.5 * 86_400_000, 0), "6d");
 	assert.equal(__test__.formatQuotaReset(23 * 3_600_000, 0), "23h");
+
+	const timedQuota = { remaining: 60, resetAt: 1_000_000, windowSeconds: 1_000 };
+	assert.equal(__test__.evenPaceRemaining(timedQuota, 0), 100);
+	assert.equal(__test__.evenPaceRemaining(timedQuota, 500_000), 50);
+	assert.equal(__test__.evenPaceRemaining(timedQuota, 999_000), 0.1);
+	assert.equal(__test__.evenPaceRemaining(timedQuota, -1_000_000), 100);
+	for (const quota of [undefined, { remaining: 10 }, { ...timedQuota, resetAt: NaN },
+		{ ...timedQuota, resetAt: Infinity }, { ...timedQuota, windowSeconds: 0 },
+		{ ...timedQuota, windowSeconds: -1 }, { ...timedQuota, windowSeconds: Infinity }]) {
+		assert.equal(__test__.evenPaceRemaining(quota, 0), undefined);
+	}
+	assert.equal(__test__.evenPaceRemaining(timedQuota, 1_000_000), undefined);
+	assert.equal(__test__.evenPaceRemaining(timedQuota, 2_000_000), undefined);
+	const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+	for (const width of [2, 14]) {
+		for (const value of [0, 2, 60, 100]) {
+			for (const pace of [0, 50, 100]) {
+				const bar = __test__.usageBar(theme as never, value, width, false, pace);
+				assert.equal(visibleWidth(bar), width);
+				assert.equal(stripAnsi(bar).indexOf("│"), Math.round(pace / 100 * (width - 1)));
+				assert.match(bar, /\x1b\[97m│\x1b\[39m/);
+			}
+		}
+	}
 
 	const root = await mkdtemp(join(tmpdir(), "pi-sidebar-"));
 	try {
@@ -576,6 +600,29 @@ async function main(): Promise<void> {
 		assert.equal(__test__.quotaRemaining(text), undefined, text);
 	}
 
+	const realPaceNow = Date.now;
+	try {
+		Date.now = () => 500_000;
+		const status = "5h:80% left 7d:60% left";
+		state.quotaMeterSnapshot = { status, meter: timedQuota };
+		const output = render(53, 100, new Map([["pi-quotas-usage", status]])).join("\n");
+		assert.match(stripAnsi(output), /quota +█{7}│▍░{5}/);
+		assert.doesNotMatch(render(53, 100, quotaStatuses).join("\n"), /│/, "mismatched snapshots cannot supply timing");
+		for (const width of [20, 40, 53, 80]) {
+			assert.ok(render(width, 100, new Map([["pi-quotas-usage", status]])).every((line) => visibleWidth(line) <= width));
+		}
+		state.quotaMeterSnapshot.meter.windowSeconds = undefined;
+		const partialRefill = render(53, 100, new Map([["pi-quotas-usage", status]])).join("\n");
+		assert.match(stripAnsi(partialRefill), /quota +█{8}▍░{5}/);
+		assert.doesNotMatch(partialRefill, /│/, "partial refill retains fill without borrowing another window's tick");
+		state.quotaMeterSnapshot.meter.windowSeconds = 1_000;
+		Date.now = () => 1_000_000;
+		assert.doesNotMatch(render(53, 100, new Map([["pi-quotas-usage", status]])).join("\n"), /│/);
+	} finally {
+		Date.now = realPaceNow;
+		delete state.quotaMeterSnapshot;
+	}
+
 	state.subagentRuns.set("async:run:0", { key: "async:run:0", agent: "scout\x1b[2J\nspoofed", running: false, durationMs: 60_000, cost: 0.2337 });
 	state.rpcSubagentRuns.set("rpc:fleet-1", { key: "rpc:fleet-1", agent: "scout spoofed", running: true, durationMs: 0, cost: 0 });
 	const colorTheme = {
@@ -594,6 +641,10 @@ async function main(): Promise<void> {
 	assert.match(render(48, 40, new Map(), colorTheme).join("\n"), /\x1b\[32m●/);
 	state.subagentRuns.clear();
 	state.ctx = { cwd: "/repo", model: { id: "gpt-5.6", provider: "openai-codex" } };
+	state.codexWeeklyQuota = { remaining: 83, resetAt: Date.now() + 3.5 * 86_400_000, windowSeconds: 604800 };
+	state.quotaMeterSnapshot = { status: quotaStatuses.get("pi-quotas-usage"), meter: { remaining: 2, resetAt: Date.now() + 1000, windowSeconds: 604800 } };
+	assert.match(stripAnsi(render(80, 100, quotaStatuses).join("\n")), /quota +█{7}│█{3}▋░{2}/, "direct Codex tick follows account timing, not footer timing");
+	delete state.quotaMeterSnapshot;
 	state.codexWeeklyQuota = { remaining: 83, resetAt: Date.now() + 6.5 * 86_400_000 };
 	assert.match(plain(), /quota +█{11}▋░{2} +7d: 83% left \(in 6d\)/);
 	const codexWithStatus = render(80, 100, quotaStatuses).join("\n");
@@ -772,6 +823,8 @@ async function main(): Promise<void> {
 			screen.rows = 70;
 			const hostTui = { terminal: screen, doRender() {}, requestRender() {}, stopped: false };
 			let footer: any;
+			let quotaSnapshot: any;
+			const footerStatuses = new Map<string, string>();
 			const entries: any[] = [];
 			let branch = entries;
 			const ctx: any = {
@@ -780,7 +833,7 @@ async function main(): Promise<void> {
 				getContextUsage: () => undefined,
 				ui: {
 					theme, setWidget() {}, notify() {},
-					setFooter(factory: any) { footer?.dispose(); footer = factory?.(hostTui, theme, { getExtensionStatuses: () => new Map() }); },
+					setFooter(factory: any) { footer?.dispose(); footer = factory?.(hostTui, theme, { getExtensionStatuses: () => footerStatuses }); },
 				},
 			};
 			sidebarExtension({
@@ -790,7 +843,10 @@ async function main(): Promise<void> {
 				appendEntry: (customType: string, data: unknown) => branch.push({ type: "custom", customType, data }),
 				events: {
 					on: (name: string, listener: Function) => { listeners.set(name, listener); return () => listeners.delete(name); },
-					emit: (_name: string, request: any) => listeners.get(`subagents:rpc:v1:reply:${request.requestId}`)?.({ success: true, data: { fleet: { version: 1, entries: [] } } }),
+					emit: (name: string, request: any) => {
+						if (name === "pi-quotas-usage:meter") { request.snapshot = quotaSnapshot; return; }
+						listeners.get(`subagents:rpc:v1:reply:${request.requestId}`)?.({ success: true, data: { fleet: { version: 1, entries: [] } } });
+					},
 				},
 				exec: async (bin: string) => {
 					calls.push(bin);
@@ -809,6 +865,14 @@ async function main(): Promise<void> {
 				await handlers.get("session_start")!({}, ctx);
 				await commands.get("sidebar").handler("refresh", ctx);
 				const lastFrame = () => screen.writes.at(-1) ?? "";
+				footerStatuses.set("pi-quotas-usage", "7d:60% left");
+				quotaSnapshot = { status: "7d:60% left", meter: { remaining: 60, resetAt: Date.now() + 302_400_000, windowSeconds: 604800 } };
+				await commands.get("sidebar").handler("refresh", ctx);
+				assert.match(lastFrame(), /\x1b\[97m│\x1b\[39m/, "paint pulls quota snapshot");
+				quotaSnapshot = undefined;
+				await commands.get("sidebar").handler("refresh", ctx);
+				assert.doesNotMatch(lastFrame(), /\x1b\[97m│/, "missing snapshot clears the tick");
+				footerStatuses.clear();
 				if (config === undefined) {
 					assert.ok(calls.includes("git"));
 					assert.ok(calls.every((bin) => bin === "git"));
