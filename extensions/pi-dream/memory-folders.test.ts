@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import piDream, { applyReviewBranch, createCandidateSnapshot, initializeMemoryStore, registerDream } from "./index.ts";
-import { resolveConfig } from "./context.mjs";
-import { git, mergeMaster, publishJob, writeJson } from "./store.mjs";
+import { resolveConfig } from "../../clis/dream/context.mjs";
+import { git, mergeMaster, publishJob, writeJson } from "../../clis/dream/store.mjs";
 
+delete process.env.DREAM_HOME;
+delete process.env.DREAM_MEMORY_ROOT;
 const temp = mkdtempSync(join(tmpdir(), "dream-folders-"));
 const repo = join(temp, "repo");
 const memoryRoot = join(repo, "agent", "desktop");

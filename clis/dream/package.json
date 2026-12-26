@@ -1,0 +1,15 @@
+{
+  "name": "dream",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "dream": "./cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "prettier": "3.8.1"
+  }
+}

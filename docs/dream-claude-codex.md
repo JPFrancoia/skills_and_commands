@@ -1,8 +1,10 @@
 # Dream memory in Claude Code, Codex, and Mistral Vibe
 
-The `dream` command gives Claude Code, Codex, and Mistral Vibe the features of [Pi Dream](pi-dream.md). All harnesses share the same notes, jobs, and accepted memory. The command works in the terminal and in T3 Code threads.
+Dream is a standalone memory tool. Its `dream` command works in Claude Code, Codex, Mistral Vibe, terminal sessions, and T3 Code threads. Harnesses can share notes, jobs, evidence, state, and accepted memory through explicit configuration. [Pi Dream](pi-dream.md) is its thin Pi adapter.
 
-Pi must stay installed and signed in. It runs the background workers. You do not need to open it.
+The core package in `clis/dream` owns the CLI, services, storage, session readers, runner, worker integration, formatter, and Node tests. `extensions/pi-dream` owns Pi's tools, UI, context injection, slash commands, and adapter tests. The CLI calls core services directly, without fake-registering Pi UI through `jiti`.
+
+`dream context`, `dream note`, and `dream --help` work without Pi. Consolidation still uses Pi workers: keep Pi installed and authenticated for model work. You do not need to open a Pi session.
 
 ## What each part does
 
@@ -13,27 +15,27 @@ Pi must stay installed and signed in. It runs the background workers. You do not
 | Consolidate | `dream start` creates a background batch. The `dream` skill guides the agent. |
 | Accept changes | `dream review` writes the review file. `dream apply` merges the job after you approve it. |
 
-Run `dream --help` to see all commands. Add `--config` to each one, as described below. `start`, `check`, `apply`, `discard`, and `resume` need `--yes`. Without it, they print a summary and change nothing.
+Run `dream --help` to see all commands. Add `--config` to commands that use configuration, as described below. `start`, `check`, `apply`, `discard`, and `resume` need `--yes`. Without it, they print a summary and change nothing.
 
 ## Configuration
 
-The `dream` command does not read the settings of any harness. Each command needs `--config <file.json>`. Without it, the command stops with an error. Each harness has its own file, so each can have different values:
+The `dream` command does not read the settings of any harness. Commands that use configuration need `--config <file.json>`; help does not. A missing configuration is reported as an error (or unavailable-memory context for a session hook). Each harness has its own file, so each can have different values:
 
 | Harness | File | Who passes it |
 | --- | --- | --- |
 | Claude Code | `~/.claude/dream.json` | The `SessionStart` hook |
 | Codex | `~/.codex/dream.json` | The `SessionStart` hook |
 | Mistral Vibe | `~/.vibe/dream.json` | The `session_start` hook |
-| Pi | `~/.pi/agent/dream.json` | The Pi Dream extension reads it |
+| Pi | `~/.pi/agent/dream.json` | The Pi Dream adapter reads it |
 
 The hook text repeats the path, so the agent uses the same file for notes and batches.
 
 ```json
 {
-  "dataDir": "~/.pi/agent/dreams",
+  "dataDir": "~/.local/share/dream",
   "memory": {
-    "writeDir": "~/notes/memory_desktop",
-    "readDirs": ["~/notes/memory_desktop", "~/notes/memory_laptop"]
+    "writeDir": "~/notes/dream/memory_desktop",
+    "readDirs": ["~/notes/dream/memory_desktop", "~/notes/dream/memory_laptop"]
   },
   "t3Database": "~/.t3/userdata/statev2.sqlite",
   "workerModel": "openai-codex/gpt-6.1-terra",
@@ -42,13 +44,21 @@ The hook text repeats the path, so the agent uses the same file for notes and ba
 }
 ```
 
-- `dataDir` holds notes, jobs, and the list of processed sessions. It is required here. Harnesses with the same `dataDir` share notes and jobs.
-- `memory.writeDir` is the only folder that a batch changes. It is required here.
+- `dataDir` holds the inbox, jobs, retained evidence, and processed-session state. It is required here. `~/.local/share/dream` is the recommended shared location, not a change to existing defaults. Harnesses with the same `dataDir` share notes and jobs.
+- `memory.writeDir` is the only folder that a batch changes. It is required here. Keep accepted memory in a separate private Git store, such as `~/notes/dream/memory_desktop`, not inside `dataDir`.
 - `memory.readDirs` lists the folders to show in new sessions. The default is `writeDir`.
 - `t3Database` is optional. It lets a batch see which T3 Code threads are settled. See [Sessions](#sessions).
 - `workerModel` and `orchestratorModel` are Pi model names, because Pi runs the workers. `model` sets both. `orchestratorThinking` and `extensions` work as in [Pi Dream](pi-dream.md#model-and-privacy).
 
-Paths can be absolute, start with `~/`, or be relative to the folder of the file. If two harnesses use different `writeDir` folders, give them different `dataDir` folders too. Otherwise, a session that one harness processed is not available to the other. `PI_DREAM_HOME` and `PI_DREAM_MEMORY_ROOT` still override `dataDir` and `memory`.
+Configuration paths can be absolute, start with `~/`, or be relative to the folder of the file. If two harnesses use different `writeDir` folders, give them different `dataDir` folders too. Otherwise, a session that one harness processed is not available to the other.
+
+`DREAM_HOME` overrides `dataDir`. `DREAM_MEMORY_ROOT` overrides both `memory.writeDir` and `memory.readDirs` with one folder. If the corresponding new variable is unset, `PI_DREAM_HOME` or `PI_DREAM_MEMORY_ROOT` remains the fallback. The new names take precedence when both are set. Use absolute paths for environment overrides; these variables do not choose a configuration file.
+
+### Existing installations
+
+Source extraction does not migrate data or rewrite live configuration. The Pi adapter keeps its legacy defaults (`~/.pi/agent/dreams` and `~/.pi/agent/memory`), and existing explicit paths remain valid. Each harness still needs its own configuration file; there is no automatic shared-config discovery.
+
+Relocate data only as a separate, safety-checked operation. Inspect active and reserved jobs, runners, locks, concurrent note writers, and the memory repository before changing paths. Preserve inbox contents, job/evidence records, processed-session state, and accepted Git history. Old manifests may still reference old absolute paths. Do not blindly move jobs or memory or rewrite manifests; verify retained evidence and all harness paths before retiring an old location. See [Existing data and relocation](pi-dream.md#existing-data-and-relocation).
 
 ## Sessions
 
@@ -58,7 +68,7 @@ A batch reads these files, in addition to Pi sessions:
 - Codex: `rollout-*.jsonl` below `~/.codex/sessions/` and `~/.codex/archived_sessions/`, or below `CODEX_HOME`.
 - Mistral Vibe: the folders below `~/.vibe/logs/session/unified/`, or below `VIBE_HOME`.
 
-The readers keep user text, assistant text, tool calls, and tool results. They exclude hook output, instruction files, system reminders, thinking, compaction summaries, and subagent sessions. The redaction rules of Pi Dream apply.
+The readers keep user text, assistant text, tool calls, and tool results. They exclude hook output, instruction files, system reminders, thinking, compaction summaries, and subagent sessions. Dream's shared redaction rules apply.
 
 A batch processes each session once, so it includes only finished Claude Code, Codex, and Mistral Vibe sessions:
 
@@ -84,10 +94,12 @@ T3 Code can run a thread in a Git worktree. The command maps a worktree to its m
 Run these commands from the repository root:
 
 ```bash
-npm ci --prefix extensions/pi-dream
-ln -s "$PWD/extensions/pi-dream/cli.mjs" ~/.local/bin/dream
+npm ci --prefix clis/dream
+ln -s "$PWD/clis/dream/cli.mjs" ~/.local/bin/dream
 ln -s "$PWD/skills/dream" ~/.claude/skills/dream
 ```
+
+These links are for a new installation with `~/.local/bin` on `PATH` and no existing link at the destination. Inspect an existing `dream` command before replacing it; do not overwrite a live entry point blindly. Installing the standalone CLI does not install the Pi adapter or move data. The old `extensions/pi-dream/cli.mjs` entry point remains as a forwarder for existing links. For Pi integration, see [Installation](pi-dream.md#installation).
 
 Codex finds the skill through its link to the `skills/` folder.
 
@@ -151,7 +163,9 @@ If the hook cannot read memory, the session starts with a message that states th
 ## Validation
 
 ```bash
-node --test extensions/pi-dream/harness.test.mjs
+node --test clis/dream/harness.test.mjs
 ```
 
-The tests use temporary folders and no model. They cover both session formats, excluded text, worktree mapping, hook limits, the printed note command, and the confirmation gate. One test runs a batch through start, review, and apply with a stand-in worker. It is skipped when `pi` is not on `PATH`.
+The tests use temporary folders and no model. They cover the harness session formats, excluded text, worktree mapping, hook limits, the printed note command, explicit configuration, and the confirmation gate. One test runs a batch through start, review, and apply with a stand-in worker. It is skipped when `pi` is not on `PATH`.
+
+For all core Node suites, run `node --test clis/dream/*.test.mjs`. `cli.test.mjs` checks passive commands without Pi and environment aliases. The larger integration suite moved to `clis/dream/dream.test.ts`; Pi adapter suites remain in `extensions/pi-dream`. See [Validation](pi-dream.md#validation) for the TypeScript host-loader commands. These checks do not install packages, migrate live data, or make paid model calls.

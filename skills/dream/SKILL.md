@@ -5,9 +5,9 @@ description: Consolidate past sessions and pending notes into shared Dream memor
 
 # Dream
 
-Use the `dream` command. It shares one memory store between Pi, Claude Code, Codex, and Mistral Vibe. Pi workers run in the background.
+Use the standalone `dream` command from `clis/dream`. It shares one inbox and memory store between Pi, Claude Code, Codex, and Mistral Vibe. Reading memory and recording notes do not need Pi. Consolidation starts Pi workers in the background, so Pi must be installed and authenticated.
 
-Add `--config <file.json>` to every command below. Use the path from the `dream note` command in your session-start "Dream memory" text. If that text is missing, use `~/.claude/dream.json` in Claude Code, `~/.codex/dream.json` in Codex, or `~/.vibe/dream.json` in Mistral Vibe. The file sets the memory folders, the data folder, and the worker models.
+Add `--config <file.json>` to every command below. Use the path from the `dream note` command in your session-start "Dream memory" text. If that text is missing, use `~/.claude/dream.json` in Claude Code, `~/.codex/dream.json` in Codex, or `~/.vibe/dream.json` in Mistral Vibe. In Pi, use `~/.pi/agent/dream.json`. The file sets the memory folders, the data folder, and the worker models. All harnesses must use the same `dataDir` to share notes and jobs. The recommended data folder is `~/.local/share/dream`; its `inbox/` holds pending notes and its `jobs/` holds batches and retained evidence. Existing installations can keep their configured folders. Do not move or delete them during a batch.
 
 Run each command from the project folder. Batches cover that project. Add `--all` to include its sub-folders.
 

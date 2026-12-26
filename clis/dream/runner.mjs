@@ -359,6 +359,8 @@ function runWorkerProcess({ manifest, phase, label, env, prompt, tools, workerDi
     env: {
       ...process.env,
       PI_DREAM_PHASE: phase,
+      // Override a parent DREAM_MEMORY_ROOT: workers may edit only their candidate.
+      DREAM_MEMORY_ROOT: manifest.candidateRoot,
       PI_DREAM_MEMORY_ROOT: manifest.candidateRoot,
       PI_DREAM_JOB_DIR: manifest.jobDir,
       PI_DREAM_PARENT_JOB_DIR: manifest.jobDir,

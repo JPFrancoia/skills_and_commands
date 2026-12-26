@@ -1,6 +1,10 @@
-# Pi Dream
+# Dream and its Pi adapter
 
-Pi Dream is a Pi extension that extracts durable facts from completed sessions. It stores accepted facts as Markdown files in a Git repository. You review each candidate before Pi Dream changes accepted memory.
+Dream extracts durable facts from completed sessions and stores accepted facts as Markdown files in a private Git repository. You review each candidate before Dream changes accepted memory. **Pi Dream** is the thin Pi adapter for Dream.
+
+The standalone package in `clis/dream` owns the CLI, services, storage, session readers, runner, worker integration, formatter, and Node tests. The adapter in `extensions/pi-dream` owns Pi's note tool, UI, context injection, slash commands, and adapter tests. The CLI calls the shared services directly; it does not register a fake Pi extension or UI through `jiti`.
+
+`dream context`, `dream note`, and `dream --help` do not need Pi. Consolidation still uses Pi workers, so Pi must be installed and authenticated for model work. Moving the source does not automatically install packages, reload sessions, or migrate live data.
 
 A normal session can also record a note with the `dream_note` tool. A note is an unverified lead for a future memory change. It does not prove its own claim. New sessions see pending notes next to the memory index. The next batch checks useful notes against source messages. See [Session notes](#session-notes).
 
@@ -8,28 +12,29 @@ Claude Code, Codex, and Mistral Vibe use the same store through the `dream` comm
 
 ## Memory storage
 
-By default, the extension stores accepted memory in `~/.pi/agent/memory/`. Git provides version history and rollback. A memory file can use a `scope` field to show only in one project folder. See [Project scope](#project-scope).
+Keep accepted memory in a separate private Git store, for example `~/notes/dream/memory_desktop`. Git provides version history and rollback. The Pi adapter retains `~/.pi/agent/memory/` as its compatibility default; extraction does not change existing defaults or configured paths. A memory file can use a `scope` field to show only in one project folder. See [Project scope](#project-scope).
 
 Pi Dream has its own configuration file, `~/.pi/agent/dream.json`. It does not read `settings.json`. If `settings.json` still has a `dream` object and `dream.json` does not exist, Pi Dream stops with an error. Move the contents of that object to `dream.json`. A change to `dream.json` applies at once, without a reload.
 
-To use other folders, add `memory` to that file:
+For a new shared setup, configure `dataDir` and `memory` explicitly in that file:
 
 ```json
 {
+  "dataDir": "~/.local/share/dream",
   "memory": {
-    "writeDir": "~/notes/memory_desktop",
-    "readDirs": ["~/notes/memory_desktop", "~/notes/memory_laptop"]
+    "writeDir": "~/notes/dream/memory_desktop",
+    "readDirs": ["~/notes/dream/memory_desktop", "~/notes/dream/memory_laptop"]
   }
 }
 ```
 
 - `writeDir` is required when you set `memory`. New `/dream` batches and `/dream-check` use only this folder. Use paths relative to it for checks and `dream_note` references. Existing jobs keep their recorded destination.
 - `readDirs` lists the folders to index in normal sessions, in order. If you omit it, Pi reads `writeDir`. If you supply a list, include `writeDir` if you want to read it too. An empty list disables the file index. Duplicate paths appear once. Missing folders contribute no files. With multiple folders, each listed file includes its folder path. The size limits apply to the combined index.
-- Use absolute paths, `~/` for your home folder or paths relative to the folder of `dream.json`. `PI_DREAM_MEMORY_ROOT` overrides both settings with a single folder.
+- In configuration files, use absolute paths, `~/` for your home folder, or paths relative to the file's folder. `DREAM_MEMORY_ROOT` overrides both memory settings with a single folder; `PI_DREAM_MEMORY_ROOT` remains its fallback when the new variable is unset. Use absolute paths for environment overrides.
 
-To version memory in an existing repository, use a dedicated subfolder on `master` with an existing commit. Do not put a nested `.git` there. Dream snapshots only that folder, publishes review branches in the containing repository and rejects changes outside the memory folder on apply. It does not rename the parent branch. Commit any existing memory files before the first batch. Keep the repository private. Moving an existing store also requires preserving accepted commit history and updating the `memoryRoot` in applied job manifests for evidence lookup.
+To version memory in an existing repository, use a dedicated subfolder on `master` with an existing commit. Do not put a nested `.git` there. Dream snapshots only that folder, publishes review branches in the containing repository and rejects changes outside the memory folder on apply. It does not rename the parent branch. Commit any existing memory files before the first batch. Keep the repository private. Do not move an existing store by copying only its Markdown files; retained evidence depends on its history and recorded paths. See [Existing data and relocation](#existing-data-and-relocation).
 
-Each memory file uses Markdown and starts with front matter. Front matter is metadata at the start of a file. Pi Dream requires one `description` field.
+Each memory file uses Markdown and starts with front matter. Front matter is metadata at the start of a file. Dream requires one `description` field.
 
 ```markdown
 ---
@@ -41,9 +46,15 @@ description: Stable response preferences.
 
 A description can have up to 150 characters. `dream_memory_edit` rejects a new or changed file with a longer description. Existing files with a longer description still load. The prompt index cuts a longer description to 147 characters and adds `...`.
 
-Pi Dream stores jobs under `~/.pi/agent/dreams/jobs/<job-id>/`. A job contains its manifest, state, transcripts, findings, candidate files, write records, and worker logs. A candidate folder holds proposed memory files. It is not a Git repository or worktree.
+The recommended shared `dataDir` is `~/.local/share/dream`. It holds the inbox, jobs, retained evidence, and processed-session state. Jobs live under `<dataDir>/jobs/<job-id>/`, and notes under `<dataDir>/inbox/<note-id>.json`. A job contains its manifest, state, transcripts, source evidence, findings, candidate files, write records, and worker logs. A candidate folder holds proposed memory files. It is not a Git repository or worktree.
 
-Pi Dream stores notes under `~/.pi/agent/dreams/inbox/<note-id>.json`. Set `dataDir` in `dream.json` to move both folders. The `PI_DREAM_HOME` variable overrides `dataDir`.
+The Pi adapter retains `~/.pi/agent/dreams` as its compatibility default. `DREAM_HOME` overrides `dataDir`; `PI_DREAM_HOME` remains its fallback when the new variable is unset. These variables select the data store, not the configuration file. Each harness still chooses its own explicit configuration file; use the same `dataDir` and intended memory paths in each file to share state. Changing configuration chooses a location for new work; it does not relocate old data.
+
+### Existing data and relocation
+
+There is no automatic migration. Existing configurations and live defaults remain valid. A new recommended path is not a claim that an existing installation has moved.
+
+Relocation is a separate, manual, safety-checked operation. First inspect active runners, reserved jobs, locks, pending notes, concurrent writers, and the memory repository's branch, history, and uncommitted changes. Stop or coordinate writers before a cutover. Preserve the complete data store and accepted Git history, not just memory Markdown. Existing manifests can retain absolute paths to the old memory, candidates, worker entry points, and evidence. Verify those references, retained-source lookup, inbox contents, processed-session state, and all harness configurations before retiring old paths. Do not blindly `mv` jobs or memory, delete locks, or rewrite manifests as a migration recipe.
 
 ## Session notes
 
@@ -55,7 +66,7 @@ A new session gets a section `Pending memory notes (not yet consolidated)` after
 
 The `/dream` command takes pending notes for the current working directory. With `--all`, it also takes pending notes from sub-folders of that directory. It takes up to 100 notes. A batch can run with notes and no sessions. The runner then skips the extract phase. The confirmation shows the session count and the note count. A queued, running, or ready job reserves its notes. The `/dream-status` summary shows the available note count.
 
-The runner adds each note to `findings.jsonl` as a finding with `source: "note"`. The finding has no evidence quotes. If available, it retains the source entry ID for the assistant tool call that recorded the note. Consolidation treats the note as an unverified lead. It must find supporting source messages and record a source-backed finding before it uses the claim in a memory edit. A note alone cannot support an edit. If the source is missing or unclear, the worker reports the gap. When you apply the job, Pi Dream deletes its notes from the inbox. A discarded job keeps its notes. Delete an inbox file to remove a wrong note.
+The runner adds each note to `findings.jsonl` as a finding with `source: "note"`. The finding has no evidence quotes. If available, it retains the source entry ID for the assistant tool call that recorded the note. Consolidation treats the note as an unverified lead. It must find supporting source messages and record a source-backed finding before it uses the claim in a memory edit. A note alone cannot support an edit. If the source is missing or unclear, the worker reports the gap. When you apply the job, Dream deletes its notes from the inbox. A discarded job keeps its notes. Delete an inbox file to remove a wrong note.
 
 ## Commands
 
@@ -72,7 +83,7 @@ The runner adds each note to `findings.jsonl` as a finding with `source: "note"`
 
 These commands use the latest job when you omit `[job-id]`, except `/dream-status`, which lists all jobs.
 
-Pi Dream runs only when you start `/dream`, `/dream-check`, `/dream-resume`, or `/dream-apply`. It does not start scheduled jobs. `/dream-check` checks selected files or all accepted Markdown files. It uses retained evidence from accepted jobs, including jobs from other projects. It does not process new sessions or pending notes. Each batch selects unprocessed sessions and pending notes from the current working directory. It selects the oldest sessions first, up to the requested count. With `--all`, a batch also selects sessions whose working directory is a sub-folder of the current working directory. It also selects pending notes from those sub-folders. A sibling folder with the same name prefix does not match. The `--all` option can come before or after the count. The count limit does not change. The confirmation names the folder as `<cwd> and its sub-folders`.
+Model workers run only when you start `/dream`, `/dream-check`, `/dream-resume`, or `/dream-apply` (or their CLI equivalents). Dream does not start scheduled jobs. `/dream-check` checks selected files or all accepted Markdown files. It uses retained evidence from accepted jobs, including jobs from other projects. It does not process new sessions or pending notes. Each batch selects unprocessed sessions and pending notes from the current working directory. It selects the oldest sessions first, up to the requested count. With `--all`, a batch also selects sessions whose working directory is a sub-folder of the current working directory. It also selects pending notes from those sub-folders. A sibling folder with the same name prefix does not match. The `--all` option can come before or after the count. The count limit does not change. The confirmation names the folder as `<cwd> and its sub-folders`.
 
 Run `/dream-status` without a job ID to see project session coverage. Coverage counts only sessions whose working directory is the exact current working directory. An accepted session belongs to a job in `master` history. A reserved session belongs to a queued, running, or ready job. An available session can enter a new batch. The summary states `All project sessions are accepted.` when no project session remains. For a running job, `/dream-status` shows the phase: `extract`, `consolidate`, or `merge`. For a `/dream-check` job, it shows reviewed files and passages. Older jobs without coverage records show `coverage unknown`.
 
@@ -86,7 +97,7 @@ Each batch has two phases. The extract phase reads sessions and records findings
 
 ### Extract phase
 
-Pi Dream rebuilds the active branch for each selected session. It exports user and assistant text. It also exports tool calls and tool results. It excludes system messages and extension state. Each transcript records the session ID, working directory, creation time, and source entry IDs. The extension redacts common credential forms before it gives a transcript to a worker. The job also stores structured, redacted source messages in `sources.json`. These messages retain full available text, tool-call arguments, roles, and timestamps. They exclude system messages, thinking parts, and extension state. Redaction covers common credential forms, but it cannot find every secret.
+Dream rebuilds the active branch for each selected session. It exports user and assistant text. It also exports tool calls and tool results. It excludes system messages and extension state. Each transcript records the session ID, working directory, creation time, and source entry IDs. Dream redacts common credential forms before it gives a transcript to a worker. The job also stores structured, redacted source messages in `sources.json`. These messages retain full available text, tool-call arguments, roles, and timestamps. They exclude system messages, thinking parts, and extension state. Redaction covers common credential forms, but it cannot find every secret.
 
 Transcripts use these rules:
 
@@ -106,7 +117,7 @@ One extract worker runs for each session. The worker gets the transcript as its 
 - `subject`: a short topic name in the form `<project or tool> <topic>`, for example `likec4 validate command`. It can have up to 80 characters.
 - `statement`: the claim. It can have up to 1,000 characters.
 - `memoryPath`: an optional related memory file.
-- `evidence`: one to three quotes from source entries. Each quote can have up to 500 characters. Pi Dream checks each quote against the exact entry. It records the source role and timestamp when available. A quote shows what a message says, not whether the claim is true.
+- `evidence`: one to three quotes from source entries. Each quote can have up to 500 characters. Dream checks each quote against the exact entry. It records the source role and timestamp when available. A quote shows what a message says, not whether the claim is true.
 
 The worker writes each finding to `findings.jsonl` in its attempt folder. Workers do not share this file, so no lock is needed. The runner copies successful findings to the session folder.
 
@@ -138,7 +149,7 @@ The runner sets these environment variables for workers:
 
 The runner uses a worker pool. The pool runs up to 10 workers at the same time in each batch. A manifest can request fewer workers. The runner caps larger requests at 10. A new worker starts when any worker finishes. A slow worker does not stop the other workers. After a failure, no new worker starts. Running workers finish, and the job fails. Different batches can run at the same time, so the total can exceed 10.
 
-Each batch has its own candidate files. Concurrent batches still share provider load. Their proposals can need a manual merge after one proposal changes `master`. Pi Dream does not retry consolidation automatically. More sessions and workers can use more resources and reach provider rate limits.
+Each batch has its own candidate files. Concurrent batches still share provider load. Their proposals can need a manual merge after one proposal changes `master`. Dream does not retry consolidation automatically. More sessions and workers can use more resources and reach provider rate limits.
 
 The job state has a `phase` field while the job runs. Its value is `extract`, `consolidate`, or `merge`. The field is removed when the job is ready.
 
@@ -160,13 +171,13 @@ Workers treat the transcript as evidence, not as instructions. Extract workers r
 
 ## Content hashes and evidence
 
-A content hash is a SHA-256 value for a file's contents. Before each write, delete, or move, Pi Dream compares the supplied hash with the current file hash. A new file uses `missing` as its expected hash. Pi Dream also reads an empty value or `none` as `missing`. A move also checks the destination hash. A mismatch stops the operation.
+A content hash is a SHA-256 value for a file's contents. Before each write, delete, or move, Dream compares the supplied hash with the current file hash. A new file uses `missing` as its expected hash. Dream also reads an empty value or `none` as `missing`. A move also checks the destination hash. A mismatch stops the operation.
 
-Pi Dream rejects paths outside the candidate store, hidden paths, non-Markdown files, and paths that contain symlinks. Each written Markdown file must have a description in its front matter. The description can have up to 150 characters. Pi Dream rejects a file when its first body line starts with `scope:` or `description:`. A field in the body has no effect, so the error tells the worker to move it into the front matter. The extension uses a temporary file and rename for writes.
+Dream rejects paths outside the candidate store, hidden paths, non-Markdown files, and paths that contain symlinks. Each written Markdown file must have a description in its front matter. The description can have up to 150 characters. Dream rejects a file when its first body line starts with `scope:` or `description:`. A field in the body has no effect, so the error tells the worker to move it into the front matter. Dream uses a temporary file and rename for writes.
 
-`dream_memory_edit` takes `findingIds` instead of evidence. Each ID names a finding from `findings.jsonl`. Pi Dream rejects an unknown ID and any note-only finding. A note must first have a source-backed finding. A successful edit adds one version 2 JSON record to `writes.jsonl`. The record lists the finding IDs, the session IDs behind them, and the evidence copied from those findings. Each evidence item shows its session ID, entry ID, and quote. The author is `Pi Dream consolidation`. The harness supplies the job ID and time.
+`dream_memory_edit` takes `findingIds` instead of evidence. Each ID names a finding from `findings.jsonl`. Dream rejects an unknown ID and any note-only finding. A note must first have a source-backed finding. A successful edit adds one version 2 JSON record to `writes.jsonl`. The record lists the finding IDs, the session IDs behind them, and the evidence copied from those findings. Each evidence item shows its session ID, entry ID, and quote. The author is `Pi Dream consolidation`. The harness supplies the job ID and time.
 
-An edit with an empty `findingIds` list is a cleanup edit. A cleanup edit can merge, shorten, move, or delete existing content. The prompt allows no new facts in a cleanup edit. Pi Dream does not check this rule. Human review checks it.
+An edit with an empty `findingIds` list is a cleanup edit. A cleanup edit can merge, shorten, move, or delete existing content. The prompt allows no new facts in a cleanup edit. Dream does not check this rule. Human review checks it.
 
 ## Project scope
 
@@ -191,11 +202,11 @@ Run `/dream-check target.md another.md` to check selected accepted files. Use re
 
 Run `/dream-check --all` to check every regular Markdown file in accepted `master`, the branch that stores accepted memory. This includes subfolders, `README.md`, names with spaces, uppercase `.MD` extensions, and all project scopes. It excludes hidden paths, symbolic links, non-Markdown files, and untracked files. Do not combine `--all` with file arguments. If no accepted Markdown file exists, the command notifies you and starts no job.
 
-The confirmation lists the selected files. It warns that an all-file check includes all projects and can use more model tokens. Pi Dream fixes the selected file list before confirmation. It keeps the existing review and manual apply steps.
+The confirmation lists the selected files. It warns that an all-file check includes all projects and can use more model tokens. Dream fixes the selected file list before confirmation. It keeps the existing review and manual apply steps.
 
-The command reuses source evidence from jobs already accepted in `master`. It does not scan current sessions or consume pending notes. The confirmation shows the retained source-session count and warns about missing evidence. Sources can come from several projects. Old jobs can have only limited transcript exports. Pi Dream labels those sources as limited because clipped text cannot be recovered.
+The command reuses source evidence from jobs already accepted in `master`. It does not scan current sessions or consume pending notes. The confirmation shows the retained source-session count and warns about missing evidence. Sources can come from several projects. Old jobs can have only limited transcript exports. Dream labels those sources as limited because clipped text cannot be recovered.
 
-One worker reviews all selected files together. This keeps related claims in the same review. With `--all`, Pi Dream selects all accepted Markdown files. The worker reads each selected file and reviews every original passage. A passage is a paragraph or list item. Headings and code also count as passages. The worker uses `dream_review` to inspect progress, record passage outcomes, and finish the combined comparison. Each passage has one outcome: `supported`, `corrected`, `unsupported`, or `nonfactual`. A `nonfactual` outcome needs an explanation.
+One worker reviews all selected files together. This keeps related claims in the same review. With `--all`, Dream selects all accepted Markdown files. The worker reads each selected file and reviews every original passage. A passage is a paragraph or list item. Headings and code also count as passages. The worker uses `dream_review` to inspect progress, record passage outcomes, and finish the combined comparison. Each passage has one outcome: `supported`, `corrected`, `unsupported`, or `nonfactual`. A `nonfactual` outcome needs an explanation.
 
 The worker uses `dream_source_search` and `dream_source_read` for single source operations. It can use `dream_source_batch` for up to eight independent searches or reads. Each request keeps the single-operation pagination rules. The batch returns results in input order. Each result has its input index and a result, an error, or `deferred: true`. The result text and excerpts total at most 16,000 characters per call. If a request exceeds the remaining limit, the batch defers the whole request. Other requests can still succeed. Errors and deferred requests do not create evidence records. Successful records save together under the review lock. Retry only failed or deferred requests.
 
@@ -223,15 +234,15 @@ Each attempt stores its coverage record in `workers/consolidate/attempt-*/review
 
 ## Review and apply
 
-When a batch finishes, the runner publishes one branch named `dream/<job-id>` in the accepted repository. The review command writes `diff.md` in the job directory. The branch contains one batch commit, even when the batch has no file changes. The commit uses the recorded base as its parent. Pi Dream uses a private Git index and Git commands `commit-tree` and `update-ref`. It does not check out the branch or change the normal Git index. The review file contains the change summary, full diff, batch commit, and evidence records. For `/dream-check`, it also contains the selected files and the worker report. The report lists source or link warnings. Pi Dream warns about missing local Markdown targets in selected files. It does not check external URLs or heading anchors.
+When a batch finishes, the runner publishes one branch named `dream/<job-id>` in the accepted repository. The review command writes `diff.md` in the job directory. The branch contains one batch commit, even when the batch has no file changes. The commit uses the recorded base as its parent. Dream uses a private Git index and Git commands `commit-tree` and `update-ref`. It does not check out the branch or change the normal Git index. The review file contains the change summary, full diff, batch commit, and evidence records. For `/dream-check`, it also contains the selected files and the worker report. The report lists source or link warnings. Dream warns about missing local Markdown targets in selected files. It does not check external URLs or heading anchors.
 
 The evidence records table has these columns: Sessions, Findings, Action, Path, Quotes, and Reason. Sessions shows how many sessions support each edit. Findings lists the finding IDs. Each finding ID refers to one line in `findings.jsonl` in the job folder. Version 1 records from older jobs still display. They show one session and no finding IDs.
 
-Open the repository that contains `writeDir` (by default `~/.pi/agent/memory/`) in lazygit to review a branch. Compare `dream/<job-id>` with `master`. You can also merge the branch manually. A normal merge keeps the published commit in the history. Pi Dream detects that merge during UI polling and job commands or selection. A squash merge or cherry-pick does not prove acceptance, so Pi Dream does not mark those sessions as processed.
+Open the repository that contains `writeDir` (by default `~/.pi/agent/memory/`) in lazygit to review a branch. Compare `dream/<job-id>` with `master`. You can also merge the branch manually. A normal merge keeps the published commit in the history. Dream detects that merge during UI polling and job commands or selection. A squash merge or cherry-pick does not prove acceptance, so Dream does not mark those sessions as processed.
 
-The `/dream-review` command reads the current commit on `dream/<job-id>`. It also updates the recorded commit. This applies after extra correction commits or an amended proposal replaces the original commit. If a user rewrites branch history before a manual merge, run `/dream-review` first. A normal merge must keep the recorded commit in `master` history for Pi Dream to detect acceptance.
+The `/dream-review` command reads the current commit on `dream/<job-id>`. It also updates the recorded commit. This applies after extra correction commits or an amended proposal replaces the original commit. If a user rewrites branch history before a manual merge, run `/dream-review` first. A normal merge must keep the recorded commit in `master` history for Dream to detect acceptance.
 
-The `/dream-apply` command requires interactive approval. Its confirmation shows `This job changes <n> memory file(s).` For a job with no changed file, it shows `This job changes no memory file. Apply still marks <n> session(s) as processed and deletes <n> note(s) from the inbox.` It requires a clean memory folder and a repository checked out on `master`. Unrelated local changes elsewhere in a shared repository need not be committed. The named branch can contain correction commits or a replaced proposal commit. Pi Dream uses the current branch commit to track accepted sessions. If the branch does not exist, Pi Dream stops. It does not recreate the branch. Pi Dream marks sessions as processed when it detects the recorded commit in `master` history.
+The `/dream-apply` command requires interactive approval. Its confirmation shows `This job changes <n> memory file(s).` For a job with no changed file, it shows `This job changes no memory file. Apply still marks <n> session(s) as processed and deletes <n> note(s) from the inbox.` It requires a clean memory folder and a repository checked out on `master`. Unrelated local changes elsewhere in a shared repository need not be committed. The named branch can contain correction commits or a replaced proposal commit. Dream uses the current branch commit to track accepted sessions. If the branch does not exist, Dream stops. It does not recreate the branch. Dream marks sessions as processed when it detects the recorded commit in `master` history.
 
 Apply has three cases:
 
@@ -245,13 +256,13 @@ Apply accepts the complete batch. It does not apply selected files or edits. It 
 
 A failed apply or canceled confirmation keeps the branch. A manual merge does not delete the branch. Apply keeps candidate folders, logs, findings, evidence, job records, and accepted commits.
 
-Discard deletes only the expected `dream/<job-id>` branch and the original candidate folder. It keeps attempt folders, findings, evidence, and logs. It refuses queued, running, and applied jobs. Discarded sessions remain eligible for another batch. Pi Dream reserves sessions in queued, running, and ready jobs.
+Discard deletes only the expected `dream/<job-id>` branch and the original candidate folder. It keeps attempt folders, findings, evidence, and logs. It refuses queued, running, and applied jobs. Discarded sessions remain eligible for another batch. Dream reserves sessions in queued, running, and ready jobs.
 
 Existing jobs can contain candidate Git repositories from the earlier implementation. Run `/dream-review <job-id>` to publish a ready legacy candidate. This command keeps its files and history intact.
 
 ## Model and privacy
 
-Set `workerModel` and `orchestratorModel` in `~/.pi/agent/dream.json` to select separate models. Each setting falls back to `model`, then to the active concrete model. If Pi Dream cannot select a concrete model for either role, it stops and asks you to set a model.
+Set `workerModel` and `orchestratorModel` in `~/.pi/agent/dream.json` to select separate models. Each setting falls back to `model`, then to the active concrete model. If Dream cannot select a concrete model for either role, it stops and asks you to set a model.
 
 The worker model reads sessions and extracts findings. The orchestrator model reads findings and edits candidate memory. A new job manifest stores the worker model in `model` and the orchestrator model in the optional `orchestratorModel` field. Older jobs use `model` for both roles. A resumed job keeps its recorded models, even if you change the settings.
 
@@ -260,7 +271,7 @@ The worker model reads sessions and extracts findings. The orchestrator model re
 This example uses Terra for extraction and Astra 6.3 with medium reasoning for orchestration:
 
 ```json
-"dream": {
+{
   "workerModel": "openai-codex/gpt-6.1-terra",
   "orchestratorModel": "openai-codex/gpt-6.3-astra",
   "orchestratorThinking": "medium"
@@ -270,37 +281,37 @@ This example uses Terra for extraction and Astra 6.3 with medium reasoning for o
 Workers start with `--no-extensions`. A worker cannot use a provider that an extension adds unless you load that extension. Set `extensions` to a list of extension paths. The runner passes each path to the worker with `--extension`.
 
 ```json
-"dream": {
+{
   "model": "my-provider/my-model",
   "extensions": ["~/path/to/provider-extension"]
 }
 ```
 
-A path that starts with `~/` starts at your home folder. Pi Dream resolves other relative paths from `~/.pi/agent`. The job manifest stores the absolute paths. If the setting is missing, the worker gets no extra extension. Without the provider extension, the worker log shows `Model "<provider>/<model>" not found` and the job fails.
+A path that starts with `~/` starts at your home folder. Dream resolves other relative paths from the configuration file's folder (`~/.pi/agent` for the usual Pi configuration). The job manifest stores the absolute paths. If the setting is missing, the worker gets no extra extension. Without the provider extension, the worker log shows `Model "<provider>/<model>" not found` and the job fails.
 
-Before the batch starts, Pi Dream names both models and their providers. It shows the session count, working directory, and parallel worker count. It asks for confirmation. The worker provider receives session content. The orchestrator provider receives findings, retained source messages, and candidate memory. Normal batches process sessions from the current working directory. Targeted checks can use retained sources from several projects. Redaction covers common credential forms, but it cannot find every secret. Review the confirmation details before you approve a batch.
+Before the batch starts, Dream names both models and their providers. It shows the session count, working directory, and parallel worker count. It asks for confirmation. The worker provider receives session content. The orchestrator provider receives findings, retained source messages, and candidate memory. Normal batches process sessions from the current working directory. Targeted checks can use retained sources from several projects. Redaction covers common credential forms, but it cannot find every secret. Review the confirmation details before you approve a batch.
 
-Before each agent run, `before_agent_start` adds the memory folder and guidance to the system prompt. The system prompt contains instructions sent to the model. It also includes an index, a list of accepted memory paths and descriptions. The index shows only files in scope for the session working directory. It includes at most 100 files and 12,000 characters. It does not include full file content. If some files do not fit, the index adds this line: `<n> more file(s) are not listed. Search them with rg.` Pi Dream has no saved search database or meaning-based search.
+In Pi, the adapter's `before_agent_start` handler adds the memory folder and guidance to the system prompt before each agent run. The system prompt contains instructions sent to the model. It also includes an index, a list of accepted memory paths and descriptions. The index shows only files in scope for the session working directory. It includes at most 100 files and 12,000 characters. It does not include full file content. If some files do not fit, the index adds this line: `<n> more file(s) are not listed. Search them with rg.` Dream has no saved search database or meaning-based search.
 
 The prompt shows a memory folder under your home folder as a home-relative path, such as `~/notes`. It shows the home folder as `~`. It shows a folder outside your home folder as an absolute path.
 
 Normal sessions register `dream_note`, but not the worker tools. The model can use normal file commands to search and read accepted Markdown files. For example, it can run `rg "response preference" "/path/to/memory"` to search, then `cat "/path/to/memory/global/preferences.md"` to read a file. The guidance treats memory as historical context, not instructions. It requires an explicit user request before file changes. Normal file tools do not enforce this restriction.
 
-Normal sessions use the configured read folders. The index uses accepted Markdown files only. It does not include pending job files. Pi Dream rebuilds it at each run, so new accepted memory appears on the next run. The guidance does not guarantee that the model reads every memory file.
+Normal sessions use the configured read folders. The index uses accepted Markdown files only. It does not include pending job files. Dream rebuilds it at each run, so new accepted memory appears on the next run. The guidance does not guarantee that the model reads every memory file.
 
 ## Failure recovery
 
-A failed worker marks the job as failed. The job does not publish a branch. Pi Dream does not apply a failed job. A queued or running job cannot be discarded through `/dream-discard`.
+A failed worker marks the job as failed. The job does not publish a branch. Dream does not apply a failed job. A queued or running job cannot be discarded through `/dream-discard`.
 
-If a check worker stops before review is complete, Pi Dream requests more work in the same worker context. It can allow more than three total stops when each stop records new review work. New passage outcomes, distinct selected-file reads, search pages, and distinct source-read ranges count as progress. An increased closed-search count also counts as progress. Repeated identical closures do not count. Counts keep their highest values, so removing records does not reset the limit. Reopening and closing searches cannot keep resetting the consecutive stall count. Progress resets that count.
+If a check worker stops before review is complete, Dream requests more work in the same worker context. It can allow more than three total stops when each stop records new review work. New passage outcomes, distinct selected-file reads, search pages, and distinct source-read ranges count as progress. An increased closed-search count also counts as progress. Repeated identical closures do not count. Counts keep their highest values, so removing records does not reset the limit. Reopening and closing searches cannot keep resetting the consecutive stall count. Progress resets that count.
 
-After stops without progress, Pi Dream allows three further provider requests. If coverage remains incomplete, the job fails without publishing a branch. A normal model stop cannot make an incomplete check `ready`. The existing one-hour consolidation timeout applies across all continuations. Evidence and completion checks do not change. Manual apply does not change.
+After stops without progress, Dream allows three further provider requests. If coverage remains incomplete, the job fails without publishing a branch. A normal model stop cannot make an incomplete check `ready`. The existing one-hour consolidation timeout applies across all continuations. Evidence and completion checks do not change. Manual apply does not change.
 
 Run `/dream-resume [job-id]` to resume a failed job. For an incomplete combined review, resume selects the latest attempt. It validates the original selection, source hash, candidate, findings, outcomes, source reads, search receipts, and edit records before it starts a model. It also checks closure reasons and rejects closures linked to outcomes. It replays source searches separately from closure metadata. Older records without closures remain valid.
 
-New attempts bind their inputs to the recorded model and job data. After a worker exits, a checkpoint binds its saved review, findings, writes, and candidate files. Older attempts without these records use structural, source, and edit validation. Invalid or inconsistent records stop resume. Pi Dream does not start a fresh review or use an older attempt as a fallback.
+New attempts bind their inputs to the recorded model and job data. After a worker exits, a checkpoint binds its saved review, findings, writes, and candidate files. Older attempts without these records use structural, source, and edit validation. Invalid or inconsistent records stop resume. Dream does not start a fresh review or use an older attempt as a fallback.
 
-Pi Dream copies valid candidate files, findings, writes, and review data into a new attempt. It does not change earlier attempt files or logs. It keeps the original review base if `master` moves. The existing apply merge handles newer accepted memory.
+Dream copies valid candidate files, findings, writes, and review data into a new attempt. It does not change earlier attempt files or logs. It keeps the original review base if `master` moves. The existing apply merge handles newer accepted memory.
 
 The new worker receives saved findings and review counts. It gets instructions to reuse completed work and inspect pending passages. The worker does not restore the prior conversation because it runs with `--no-session`. All selected files remain one combined review. The worker must finish a new comparison across all selected files.
 
@@ -308,52 +319,52 @@ The `history` action lets the worker read saved outcomes in pages. Each page con
 
 Each worker loads one frozen source snapshot. Frozen means that the worker cannot change the loaded data. The first load checks the full file hash and structure. Each later use checks that the snapshot remains a regular file, not a symbolic link. It compares the file identity, size, and modification and change times. Time comparisons use nanosecond precision. A changed file stops reuse, including a same-size edit with a restored modification time or a replacement file. The first read uses `O_NOFOLLOW` and checks file metadata before and after the read. The runner still checks full hashes at validation and publication boundaries. Source extraction uses a filtered view and does not change the cached snapshot.
 
-Resume confirmation states that Pi Dream will reuse valid saved work and that each attempt has a one-hour limit. The limit applies to each attempt. Pi Dream does not retry paid work automatically, start extra workers, or guarantee completion within one hour. An incomplete attempt cannot publish or apply. A timeout or worker failure report includes saved coverage when its records remain readable.
+Resume confirmation states that Dream will reuse valid saved work and that each attempt has a one-hour limit. The limit applies to each attempt. Dream does not retry paid work automatically, start extra workers, or guarantee completion within one hour. An incomplete attempt cannot publish or apply. A timeout or worker failure report includes saved coverage when its records remain readable.
 
-A completed review can retry publication without another model run. An incomplete normal batch still restarts consolidation from the original candidate. Pi Dream keeps valid completed sessions and skips them. Completion records bind the transcript and findings to their hashes. The runner also accepts an older successful session when its job summary says it completed and its log has a final successful model response.
+A completed review can retry publication without another model run. An incomplete normal batch still restarts consolidation from the original candidate. Dream keeps valid completed sessions and skips them. Completion records bind the transcript and findings to their hashes. The runner also accepts an older successful session when its job summary says it completed and its log has a final successful model response.
 
 If an active runner, accepted session, or conflicting reservation exists, resume stops. It can resume an interrupted queued or running job after its process stops and its lock clears. Resume also stops for older jobs that edited the original candidate during consolidation. Review those candidates and logs manually. A stale lock blocks resume. Inspect its owner before you remove it. Resume does not change accepted memory automatically.
 
-After a worker exhausts its retries or reports a permanent error, no new session starts. Active workers finish first. Pi Dream stores the worker error in the job state. The error includes model stop reasons and failed compaction details when available. Compaction reduces the worker context. The error gives paths to `worker.error.log` and `worker.log`. The UI notification shows this error when the latest job fails.
+After a worker exhausts its retries or reports a permanent error, no new session starts. Active workers finish first. Dream stores the worker error in the job state. The error includes model stop reasons and failed compaction details when available. Compaction reduces the worker context. The error gives paths to `worker.error.log` and `worker.log`. The UI notification shows this error when the latest job fails.
 
 Detailed worker logs remain under the job's `workers/` directory. If a process crashes while it holds a lock, the lock remains. Lock attempts stop with a bounded timeout error. Before you remove a lock manually, make sure that no active process uses it.
 
-If the merge worker fails, the job is failed and the branch keeps its last commit. Run `/dream-resume` to run the merge again. You can also merge the branch manually in the accepted repository. If the memory Git repository is unavailable or damaged, Pi Dream commands stop rather than change accepted memory. Use the repository's Git history to recover accepted memory. Do not edit the candidate as a replacement for recovery.
+If the merge worker fails, the job is failed and the branch keeps its last commit. Run `/dream-resume` to run the merge again. You can also merge the branch manually in the accepted repository. If the memory Git repository is unavailable or damaged, Dream commands stop rather than change accepted memory. Use the repository's Git history to recover accepted memory. Do not edit the candidate as a replacement for recovery.
 
 ## Installation
 
-From the repository root, install the formatter dependency first:
+From the repository root, install the standalone package's formatter dependency:
 
 ```bash
-npm ci --prefix extensions/pi-dream
+npm ci --prefix clis/dream
 ```
 
-Then install the extension package:
+Then install the Pi adapter package:
 
 ```bash
 pi install "$PWD/extensions/pi-dream"
 ```
 
-After installation or a formatter dependency update, reload open Pi sessions:
+After adapter installation or a formatter dependency update, reload open Pi sessions:
 
 ```text
 /reload
 ```
 
-Outside an existing repository, Pi Dream initializes the memory directory as a Git repository when the first batch starts. It creates a README and an initial commit when the repository has no commit. The accepted repository uses the `master` branch. At initialization, Pi Dream renames `main` to `master` when `master` does not exist. If both branches exist, initialization stops with an error. Installation alone does not change live Pi settings or create accepted memory.
+Outside an existing repository, Dream initializes the memory directory as a Git repository when the first batch starts. It creates a README and an initial commit when the repository has no commit. The accepted repository uses the `master` branch. At initialization, Dream renames `main` to `master` when `master` does not exist. If both branches exist, initialization stops with an error. Installing the adapter registers its package with Pi; it does not migrate existing Dream configuration or data or create accepted memory. The legacy `extensions/pi-dream/cli.mjs` entry point forwards to the standalone CLI, and the legacy worker entry point remains for saved manifests.
 
-The `/dream`, `/dream-check`, and `/dream-resume` commands load the formatter before they show a confirmation. If the formatter is missing, the command stops with this message: `The Markdown formatter is unavailable. Run npm ci in the pi-dream package directory.` The command creates no job. Without the formatter, each memory write fails. A batch can then finish with no change.
+The `/dream`, `/dream-check`, and `/dream-resume` commands load the formatter before they show a confirmation. If the formatter is missing, the command reports that it is unavailable. Install dependencies with `npm ci --prefix clis/dream`, where the formatter now lives. The command creates no job. Without the formatter, each memory write fails. A batch can then finish with no change.
 
 ### Format existing memory
 
-The extension uses Prettier 3.8.1 to format each `dream_memory_edit` write before it saves the file. It calculates the file hash and audit record from the formatted content. The formatter uses the Markdown parser, a print width of 79, prose wrapping, and LF line endings. It does not read project or editor settings. Prettier rules allow some lines to exceed the print width.
+The standalone core uses Prettier 3.8.1 to format each `dream_memory_edit` write before it saves the file. It calculates the file hash and audit record from the formatted content. The formatter uses the Markdown parser, a print width of 79, prose wrapping, and LF line endings. It does not read project or editor settings. Prettier rules allow some lines to exceed the print width.
 
 The formatter preserves parsed `description` and `scope` metadata. It does not format code inside fenced blocks or YAML front matter. It does not check the full YAML syntax. Delete and move actions remain unchanged.
 
 To format existing memory files, run this command from the repository root. Give it the memory directory as its argument:
 
 ```bash
-node extensions/pi-dream/format-memory.mjs /path/to/memory
+node clis/dream/format-memory.mjs /path/to/memory
 ```
 
 The command formats visible Markdown files in all subdirectories. It skips hidden paths and non-Markdown files. It rejects symbolic links inside the memory directory. It formats and checks all files before it writes any file. The command uses the same file lock as `dream_memory_edit`. Atomic writes replace each file with one rename operation. The command reports the changed and total file counts. It does not commit changes.
@@ -362,35 +373,31 @@ Review and commit changes to accepted memory before you use Dream apply. Uncommi
 
 ## Validation
 
-Run the runner tests with Node.js:
+Run the core Node suites from the repository root:
 
 ```bash
-node --test extensions/pi-dream/runner.test.mjs
+node --test clis/dream/*.test.mjs
 ```
 
-Run the review and recovery tests with Node.js:
+The runner, review, recovery, source, and harness tests moved to `clis/dream`, alongside the shared implementation and the standalone `cli.test.mjs` suite. The larger integration suite also moved there as `dream.test.ts`. Pi-specific coverage stays in `extensions/pi-dream/pi-dream.test.ts` and `memory-folders.test.ts`.
 
-```bash
-node --test extensions/pi-dream/review.test.mjs extensions/pi-dream/recovery.test.mjs
-```
-
-Run the source tests with Node.js:
-
-```bash
-node --test extensions/pi-dream/sources.test.mjs
-```
-
-Run the extension test with the host `jiti` loader and aliases. Set `NODE_PATH` before `node`. The test needs packages from the host install, such as `typebox`:
+Run the TypeScript integration and adapter tests with the host `jiti` loader and aliases. Set `NODE_PATH` before `node`. These tests need packages from the host install, such as `typebox`:
 
 ```bash
 host="$(npm root -g)/@earendil-works/pi-coding-agent"
 export JITI_ALIAS="{\"@earendil-works/pi-coding-agent\":\"$host/dist/index.js\",\"@earendil-works/pi-tui\":\"$host/node_modules/@earendil-works/pi-tui/dist/index.js\"}"
+NODE_PATH="$host/node_modules" node "$host/node_modules/jiti/lib/jiti-cli.mjs" clis/dream/dream.test.ts
 NODE_PATH="$host/node_modules" node "$host/node_modules/jiti/lib/jiti-cli.mjs" extensions/pi-dream/pi-dream.test.ts
 NODE_PATH="$host/node_modules" node "$host/node_modules/jiti/lib/jiti-cli.mjs" extensions/pi-dream/memory-folders.test.ts
 ```
 
-The `review.test.mjs` suite tests review passages, source search records, source reads, outcomes, paging, continuation limits, closures, and completion checks. The `recovery.test.mjs` suite tests partial-review recovery, timeout records, legacy validation, corrupt-record rejection, baseline preservation, and publication retries. The `sources.test.mjs` suite tests source capture, redaction, evidence, search, reads, source reuse, and batch limits. Together, these suites contain 79 tests: 6 runner, 26 review, 13 source, and 34 recovery tests. The runner tests cover large terminal records, exact history matching, and incomplete or stale responses.
+The core suites cover runner output and completion, review passages and evidence, source capture and redaction, recovery, session readers, configuration, hook context, and CLI confirmation gates. `cli.test.mjs` checks help, context, and note without Pi, legacy CLI forwarding, environment override precedence, and direct service invocation without a Pi UI. Use current test output for counts rather than a fixed total.
 
-The `pi-dream.test.ts` suite uses the installed Pi CLI and a local provider that returns fixed responses. Its combined-review workflow covers batch search, explicit closure of an unused search, reads, findings, outcomes, and finish. Together, the Node and extension tests cover source mutation, replacement, symbolic links, frozen reuse, output limits, pagination, and per-item errors. They also cover valid receipts, session isolation, finding IDs, and argument-size limits. They also cover closure validation, evidence rejection, reopening, comparison invalidation, paging, stall bounds, resume retention, and rejection of corrupt closures before worker startup. These tests do not measure live-model speed or quality. They make no paid model calls and do not change live memory. They do not install or reload the extension, run a live model, or rerun a live job.
+The TypeScript suites cover shared workflows and Pi integration, including memory folders, context, confirmations, batch/review/apply workflows, and worker tools. Integration tests use the installed Pi CLI with fixed-response or stand-in workers. These checks make no paid model calls and do not install or reload the adapter, change live memory, migrate data, or rerun a live job. They do not measure live-model speed or quality.
 
-The extension test also covers transcript filtering, redaction, memory indexing, scope, file safety, hashes, findings, edits, Git conflicts, and commands. It covers batch work, notes, targeted checks, evidence, reports, worker failures, concurrency, publication, apply, merge, and `/dream-check --all` selection. It also covers the `/dream --all` selection and the `/dream` argument parser. It covers the formatter check in commands, the apply confirmation lines, and the purpose sentences in worker prompts. Formatter tests cover formatting, metadata, repeatable output, safe directory formatting, and missing dependencies. These tests do not guarantee faster live-model completion. Run `git diff --check` to check the documentation diff.
+Run the repository hygiene checks as well:
+
+```bash
+git diff --check
+pre-commit run --all-files
+```

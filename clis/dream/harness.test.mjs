@@ -10,6 +10,8 @@ import { HOOK_CHARACTER_LIMIT, hookContext, loadConfig, projectFolder, recordWor
 import { finishedSessions, listHarnessSessions, readHarnessEntries } from "./harness-sessions.mjs";
 import { buildSource } from "./sources.mjs";
 
+delete process.env.DREAM_HOME;
+delete process.env.DREAM_MEMORY_ROOT;
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "dream-harness-")));
 const home = join(temp, "dreams");
 const memory = join(temp, "memory");

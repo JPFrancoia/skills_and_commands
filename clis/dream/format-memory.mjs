@@ -8,7 +8,7 @@ import { frontMatter, memoryFiles, withLock } from "./store.mjs";
 // Commands call this before they start a job. Without the formatter, each memory write fails.
 export function loadFormatter() {
   return import("prettier").catch((error) => {
-    throw new Error("The Markdown formatter is unavailable. Run npm ci in the pi-dream package directory.", { cause: error });
+    throw new Error("The Markdown formatter is unavailable. Run npm ci in the dream package directory (clis/dream).", { cause: error });
   });
 }
 

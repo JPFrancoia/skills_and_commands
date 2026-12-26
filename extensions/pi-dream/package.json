@@ -6,8 +6,5 @@
     "extensions": [
       "./index.ts"
     ]
-  },
-  "dependencies": {
-    "prettier": "3.8.1"
   }
 }

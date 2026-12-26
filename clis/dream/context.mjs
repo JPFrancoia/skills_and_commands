@@ -11,6 +11,8 @@ const HOOK_NOTE_RESERVE = 3_000;
 const HOOK_FILE_LIMIT = 100;
 const HOOK_NOTE_COUNT = 50;
 
+/** @typedef {ReturnType<typeof resolveConfig>} DreamConfig */
+
 /**
  * Checks a configuration and resolves its paths. No harness has a built-in location here.
  * @param {Record<string, any>} values
@@ -25,12 +27,12 @@ export function resolveConfig(values, base, defaults = {}) {
   };
   const { model, workerModel, orchestratorModel, orchestratorThinking } = values;
   const memory = values.memory ?? defaults.memory;
-  const override = process.env.PI_DREAM_MEMORY_ROOT;
+  const override = process.env.DREAM_MEMORY_ROOT ?? process.env.PI_DREAM_MEMORY_ROOT;
   const writeDir = override === undefined ? folder(memory?.writeDir, "memory.writeDir") : resolve(override);
   const reads = override === undefined ? memory.readDirs ?? [writeDir] : [writeDir];
   if (!Array.isArray(reads)) throw new Error("Set memory.readDirs to a list of folder paths.");
   return {
-    dataDir: process.env.PI_DREAM_HOME ?? folder(values.dataDir ?? defaults.dataDir, "dataDir"),
+    dataDir: process.env.DREAM_HOME ?? process.env.PI_DREAM_HOME ?? folder(values.dataDir ?? defaults.dataDir, "dataDir"),
     writeDir,
     readDirs: [...new Set(reads.map((path) => folder(path, "each memory.readDirs entry")))],
     extensions: (Array.isArray(values.extensions) ? values.extensions : [])
