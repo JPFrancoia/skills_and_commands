@@ -1,5 +1,9 @@
 # Documentation
 
+- [Detect Slope](../skills/detect-slope/SKILL.md) — exhaustive read-only slop audits, independent defenses, removal estimates and bug reporting.
+
+- [Improve CI](../skills/improve-ci/SKILL.md) — measured CI speed wins that prioritize removing unnecessary work.
+- [Build evals](../skills/build-evals/SKILL.md) — reproduce recurring agent failures and compare fixes in an isolated test environment.
 - [Amnesia](../skills/amnesia/README.md) — local conversation memory, semantic search, Pi session archives, and OM records.
 - [Background Git commands](background-git-commands.md) — `/m` and `/pr` target selection and staged-change workflows.
 - [Custom Pi sidebar](pi-sidebar.md) — installation, displayed data, commands, REPOS request counts, Git discovery, and troubleshooting.
