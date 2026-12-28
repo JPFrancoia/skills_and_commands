@@ -51,6 +51,10 @@ Pi settings accept prompt file and directory paths. To load the two prompt files
 
 Do not load the full `commands/` directory to get these files. That directory also contains `/m` and `/pr` fallback templates, which conflict with extension commands. Other templates that are not currently enabled would also load.
 
+## End-of-session cleanup
+
+The optional `commands/end.md` prompt asks agents to identify Docker volumes created by their work and clean up disposable test volumes. It limits removal to verified, unused volumes and requires authorization before data deletion. It does not use broad Docker prune commands; volumes with unclear ownership or safety are left in place and reported.
+
 ## Scan for agents
 
 The installed `pi-subagents` extension supports `subagents.agentScanDirs`. Add the repository's agent directory to the existing `subagents` object:
