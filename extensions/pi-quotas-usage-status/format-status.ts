@@ -18,11 +18,15 @@ export type QuotaMeter = {
   remaining: number;
   resetAt?: number;
   windowSeconds?: number;
+  /** Actual fetch completion time; cache hits retain the original timestamp. */
+  fetchedAt?: number;
 };
 
 export type QuotaMeterSnapshot = {
   status?: string;
   meter?: QuotaMeter;
+  /** Base weekly account window for direct Codex, independent of the tightest window. */
+  codexWeeklyMeter?: QuotaMeter;
 };
 
 const SYNTHETIC_LABELS = new Set([
@@ -121,7 +125,7 @@ export function formatWindowStatus(theme: ThemeLike, w: WindowStatus): string {
 }
 
 /** Match the footer's rounded percentages, excluding currency and count formats. */
-export function toQuotaMeter(windows: WindowStatus[]): QuotaMeter | undefined {
+export function toQuotaMeter(windows: WindowStatus[], fetchedAt?: number): QuotaMeter | undefined {
   let selected: QuotaMeter | undefined;
   for (const window of windows) {
     if (!SYNTHETIC_LABELS.has(window.label) &&
@@ -135,6 +139,7 @@ export function toQuotaMeter(windows: WindowStatus[]): QuotaMeter | undefined {
         remaining,
         resetAt: window.resetsAt ? new Date(window.resetsAt).getTime() : undefined,
         windowSeconds: window.windowSeconds,
+        ...(fetchedAt === undefined ? {} : { fetchedAt }),
       };
     }
   }

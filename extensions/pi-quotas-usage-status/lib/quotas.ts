@@ -114,8 +114,12 @@ export async function fetchProviderQuotas(
   const promise = PROVIDER_FETCHERS[provider](authStorage, options?.signal)
     .catch((err: unknown) => toFailureResult(provider, err))
     .then((result: QuotasResult) => {
-      cache.set(provider, { result, fetchedAt: Date.now() });
-      return result;
+      const fetchedAt = Date.now();
+      const timedResult: QuotasResult = result.success
+        ? { ...result, data: { ...result.data, fetchedAt } }
+        : result;
+      cache.set(provider, { result: timedResult, fetchedAt });
+      return timedResult;
     })
     .finally(() => {
       const current = cache.get(provider) ?? {};

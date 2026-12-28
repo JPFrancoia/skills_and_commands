@@ -34,7 +34,20 @@ async function main(): Promise<void> {
 		{ type: "compaction" },
 		{ type: "message", message: { role: "assistant", usage: { input: 20, output: 5, cacheRead: 10, cacheWrite: 0, cost: { total: 0.2 } } } },
 	]);
-	assert.deepEqual(stats, { turns: 2, contextEdits: 0, cost: 0.35000000000000003 });
+	assert.deepEqual(stats, { turns: 2, contextEdits: 0, cost: 0.35000000000000003, input: 36, output: 11, cacheRead: 16, cacheWrite: 2 });
+	const emptyStats = { turns: 0, contextEdits: 0, cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	assert.deepEqual(__test__.computeSessionStats([]), emptyStats);
+	assert.deepEqual(__test__.computeSessionStats([
+		{ type: "message", message: { role: "assistant" } },
+		{ type: "message", message: { role: "assistant", usage: { input: -1, output: NaN, cacheRead: Infinity, cacheWrite: "12" } } },
+		{ type: "message", message: { role: "user", usage: { input: 999 } } },
+	]), { ...emptyStats, turns: 2 }, "missing and invalid counts contribute zero; user messages are not usage");
+	assert.deepEqual(__test__.computeSessionStats([
+		{ type: "usage", usage: { input: 100, output: 10, cacheRead: 1_000, cacheWrite: 20 } },
+		{ type: "branch_summary", usage: { input: 200, output: 20, cacheRead: 2_000, cacheWrite: 40 } },
+		{ type: "message", message: { role: "assistant", stopReason: "aborted", usage: { input: 30, output: 3, cacheRead: 300, cacheWrite: 6 } } },
+		{ type: "message", message: { role: "assistant", stopReason: "error", usage: { input: 40, output: 4, cacheRead: 400, cacheWrite: 8 } } },
+	]), { ...emptyStats, turns: 2, input: 370, output: 37, cacheRead: 3_700, cacheWrite: 74 }, "standalone, summary, aborted and error usage retain separate cache categories");
 	assert.equal(__test__.computeSessionStats([
 		{ type: "custom", customType: "pi-freehand-context-edit", data: {} },
 		{ type: "custom", customType: "freehand-transcript-v1", data: { pending: true } },
@@ -46,9 +59,12 @@ async function main(): Promise<void> {
 
 	const childResult = { type: "message", message: {
 		role: "toolResult", toolName: "subagent", toolCallId: "child-call",
-		usage: { cost: { total: 0.25 } }, details: { results: [{ agent: "worker", usage: { cost: 0.25 } }] },
+		usage: { input: 100, output: 10, cacheRead: 80, cacheWrite: 5, cost: { total: 0.25 } }, details: { results: [{ agent: "worker", usage: { cost: 0.25 } }] },
 	} };
 	assert.equal(__test__.computeSessionStats([childResult]).cost, 0, "covered child usage is added from run metrics, not charged twice");
+	assert.deepEqual(__test__.computeSessionStats([childResult]), {
+		...emptyStats, input: 100, output: 10, cacheRead: 80, cacheWrite: 5,
+	}, "child tokens come from attributed tool usage once, independently of child cost offsets");
 	const usageOffset = (toolCallId: string, cost: unknown) => ({ type: "custom", customType: "pi-sidebar-subagent-tool-usage", data: { toolCallId, cost } });
 	const wrapperResult = { type: "message", message: { role: "toolResult", toolName: "codemode", toolCallId: "wrapper", usage: { cost: { total: 0.375 } } } };
 	assert.equal(__test__.computeSessionStats([
@@ -435,7 +451,7 @@ async function main(): Promise<void> {
 		enabled: true,
 		width: 48,
 		thinkingLevel: "high",
-		stats: { cost: 0, turns: 0, contextEdits: 2 },
+		stats: { ...emptyStats, contextEdits: 2 },
 		mainAgent: { durationMs: 0, cost: 0 },
 		todos: [],
 		gitRepos: [],
@@ -505,14 +521,26 @@ async function main(): Promise<void> {
 	assert.equal(render().filter((line) => /[█░]/.test(line)).length, 2);
 	assert.match(plain(), /quota +░{14} +—/);
 	assert.match(plain(), /ctx +█{11}▋░{2} +83\.0% • 83k \/ 100k/);
-	assert.match(plain(), /cwd[^\n]*\n📝 ctx edits +2\n🔄 turns +0\n💰 cost +\$0\.000\n\nctx/);
+	assert.match(plain(), /cwd[^\n]*\n📝 ctx edits +2\n🔄 turns +0\n💰 cost +\$0\.000\ntokens +in 0 · out 0\ncache +read 0 · write 0\n\nctx/);
 	assert.match(plain(), /ctx[^\n]*\n\nquota/);
+	state.stats = { ...state.stats, input: 1_234_567, output: 42_000, cacheRead: 9_876_543, cacheWrite: 1_200 };
+	assert.match(plain(), /tokens +in 1\.2M · out 42k\ncache +read 9\.9M · write 1\.2k/);
+	for (const width of [20, 40, 53, 80]) {
+		const output = render(width);
+		assert.ok(output.every((line) => visibleWidth(line) <= width));
+		assert.doesNotMatch(output.join("\n"), /NaN|undefined/);
+		for (const count of ["1.2M", "42k", "9.9M", "1.2k"]) {
+			assert.ok(plainLines(output).replace(/\s/g, "").includes(count), `token value ${count} survives width ${width}`);
+		}
+	}
+	assert.match(plainLines(render(20)), /tokens +in 1\.2M ·\nout 42k\ncache +read 9\.9M\n· write\n1\.2k/);
+	state.stats = { ...emptyStats, contextEdits: 2 };
 	state.context = { tokens: 18_000, contextWindow: 500_000, percent: 3.7 };
 	assert.match(plain(), /ctx +▌░{13} +3\.7% • 18k \/ 500k/);
 	state.context = { tokens: 83_000, contextWindow: 100_000, percent: 83 };
 	assert.match(plain(), /AGENTS[^\n]*\n● Main agent\nStopped · 0s · \$0\.0000/);
 	const screenshotCosts = [0.0270, 0.1570, 7.3369, 0.5997, 0.7161, 0.0744, 0.0038];
-	assert.match(__test__.renderSidebar({ ...state, stats: { cost: 31.2202, turns: 471, contextEdits: 4 },
+	assert.match(__test__.renderSidebar({ ...state, stats: { ...emptyStats, cost: 31.2202, turns: 471, contextEdits: 4 },
 		mainAgent: { durationMs: 0, cost: 31.2202 }, subagentRuns: new Map(screenshotCosts.map((cost, index) => [String(index), { key: String(index), agent: `child-${index}`, running: false, durationMs: 0, cost }])),
 	} as never, theme as never, new Map(), 53, 100).join("\n"), /💰 cost +\$40\.135/, "the screenshot values now include reported child spending");
 	assert.doesNotMatch(plain(), /SUBAGENTS|ACTIVITY|No tasks or agents yet|TASKS 0\/0|none used|no todos/);
@@ -644,6 +672,33 @@ async function main(): Promise<void> {
 	state.codexWeeklyQuota = { remaining: 83, resetAt: Date.now() + 3.5 * 86_400_000, windowSeconds: 604800 };
 	state.quotaMeterSnapshot = { status: quotaStatuses.get("pi-quotas-usage"), meter: { remaining: 2, resetAt: Date.now() + 1000, windowSeconds: 604800 } };
 	assert.match(stripAnsi(render(80, 100, quotaStatuses).join("\n")), /quota +█{7}│█{3}▋░{2}/, "direct Codex tick follows account timing, not footer timing");
+	const oldPaceClock = Date.now;
+	try {
+		Date.now = () => 1_000_000;
+		const status = "5h:2% left 7d:60% left";
+		state.quotaMeterSnapshot = {
+			status,
+			meter: { remaining: 2, resetAt: 1_001_000, windowSeconds: 18_000 },
+			codexWeeklyMeter: { remaining: 60, resetAt: 303_400_000, windowSeconds: 604_800 },
+		};
+		const refreshed = new Map([["pi-quotas-usage", status]]);
+		assert.match(stripAnsi(render(80, 100, refreshed).join("\n")), /quota +█{7}│▍░{5}/,
+			"direct Codex uses fresh weekly fill and timing, not its older account request or tightest footer window");
+		state.quotaMeterSnapshot.codexWeeklyMeter = { remaining: 60, resetAt: 152_200_000, windowSeconds: 604_800, fetchedAt: 1_000 };
+		assert.match(stripAnsi(render(80, 100, refreshed).join("\n")), /quota +█{3}│█{4}▍░{5}/,
+			"a new snapshot updates timing without changing the percentage or footer text");
+		state.codexWeeklyQuota = { remaining: 20, resetAt: 303_400_000, windowSeconds: 604_800, fetchedAt: 2_000 };
+		assert.match(stripAnsi(render(80, 100, refreshed).join("\n")), /quota +█{2}▊░{4}│░{6}/,
+			"a newer manual account refresh wins over the older matching footer cache");
+		state.quotaMeterSnapshot.codexWeeklyMeter.fetchedAt = 3_000;
+		assert.match(stripAnsi(render(80, 100, refreshed).join("\n")), /quota +█{3}│█{4}▍░{5}/,
+			"the next fresh footer fetch updates fill and timing together");
+		state.codexWeeklyQuota = { remaining: 83 };
+		assert.match(stripAnsi(render(80, 100, quotaStatuses).join("\n")), /quota +█{11}▋/,
+			"a mismatched status cannot replace direct account data");
+	} finally {
+		Date.now = oldPaceClock;
+	}
 	delete state.quotaMeterSnapshot;
 	state.codexWeeklyQuota = { remaining: 83, resetAt: Date.now() + 6.5 * 86_400_000 };
 	assert.match(plain(), /quota +█{11}▋░{2} +7d: 83% left \(in 6d\)/);
@@ -869,6 +924,25 @@ async function main(): Promise<void> {
 				quotaSnapshot = { status: "7d:60% left", meter: { remaining: 60, resetAt: Date.now() + 302_400_000, windowSeconds: 604800 } };
 				await commands.get("sidebar").handler("refresh", ctx);
 				assert.match(lastFrame(), /\x1b\[97m│\x1b\[39m/, "paint pulls quota snapshot");
+				const quotaClock = Date.now;
+				try {
+					Date.now = () => 1_000_000;
+					ctx.model = { provider: "openai-codex" };
+					for (const [remaining, resetAt, pattern] of [
+						[60, 303_400_000, /█{7}│▍░{5}/],
+						[60, 152_200_000, /█{3}│█{4}▍░{5}/],
+						[20, 152_200_000, /█{2}▊│░{10}/],
+					] as const) {
+						const status = `7d:${remaining}% left`;
+						footerStatuses.set("pi-quotas-usage", status);
+						quotaSnapshot = { status, codexWeeklyMeter: { remaining, resetAt, windowSeconds: 604_800 } };
+						hostTui.doRender();
+						assert.match(stripAnsi(lastFrame()), pattern, "the first quota redraw pulls fresh weekly fill and tick without a timer or manual refresh");
+					}
+				} finally {
+					Date.now = quotaClock;
+					delete ctx.model;
+				}
 				quotaSnapshot = undefined;
 				await commands.get("sidebar").handler("refresh", ctx);
 				assert.doesNotMatch(lastFrame(), /\x1b\[97m│/, "missing snapshot clears the tick");
@@ -902,15 +976,21 @@ async function main(): Promise<void> {
 						await handlers.get("agent_start")!({}, ctx);
 						clock += 2_000;
 						await handlers.get("agent_start")!({}, ctx);
-						const response = { role: "assistant", usage: { cost: { total: 0.125 } } };
+						const response = { role: "assistant", usage: { input: 1_200, output: 345, cacheRead: 20_000, cacheWrite: 500, cost: { total: 0.125 } } };
 						await handlers.get("message_end")!({ message: response }, ctx);
 						assert.match(lastFrame(), /Running · 2s · \$0\.1250/);
 						assert.match(lastFrame(), /💰 cost +\$0\.125/, "Conversation includes the response before persistence");
+						const assertResponseTokens = () => {
+							assert.match(lastFrame(), /tokens +in 1\.2k · out 345/);
+							assert.match(lastFrame(), /cache +read 20k · write 500/);
+						};
+						assertResponseTokens();
 						entries.push({ type: "message", message: response });
 						entries.push({ type: "message", message: { role: "toolResult", toolName: "subagent", usage: { cost: { total: 9 } } } });
 						clock += 3_000;
 						await handlers.get("session_compact")!({}, ctx);
 						assert.match(lastFrame(), /Running · 5s · \$0\.1250/);
+						assertResponseTokens();
 						await handlers.get("agent_end")!({}, ctx);
 						assert.match(lastFrame(), /Stopped · 5s · \$0\.1250/);
 						assert.equal(runtimeEntries().length, 1);
@@ -925,12 +1005,16 @@ async function main(): Promise<void> {
 						await handlers.get("session_start")!({}, ctx);
 						await commands.get("sidebar").handler("refresh", ctx);
 						assert.match(lastFrame(), /Stopped · 7s · \$0\.1250/);
+						assertResponseTokens();
 						branch = [];
 						await handlers.get("session_tree")!({}, ctx);
 						assert.match(lastFrame(), /Stopped · 0s · \$0\.0000/);
+						assert.match(lastFrame(), /tokens +in 0 · out 0/);
+						assert.match(lastFrame(), /cache +read 0 · write 0/);
 						branch = entries;
 						await handlers.get("session_tree")!({}, ctx);
 						assert.match(lastFrame(), /Stopped · 7s · \$0\.1250/);
+						assertResponseTokens();
 						await handlers.get("agent_start")!({}, ctx);
 						clock += 1_000;
 						await handlers.get("session_shutdown")!({}, ctx);

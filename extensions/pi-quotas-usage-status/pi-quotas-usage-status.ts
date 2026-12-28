@@ -139,16 +139,25 @@ export function createStatusRefresher(fetchQuotas: FetchProviderQuotas = fetchPr
 		ctx: ExtensionContext | undefined,
 		text: string | undefined | ((current: ExtensionContext) => string | undefined),
 		windows: WindowStatus[] = [],
+		fetchedAt?: number,
 	): boolean {
 		meterSnapshot = {};
 		if (!ctx) return false;
 		try {
 			if (!ctx.hasUI) return true;
 			const status = typeof text === "function" ? text(ctx) : text;
+			// Publish timing before setStatus can request a redraw or synchronously read it.
+			meterSnapshot = {
+				status,
+				meter: toQuotaMeter(windows, fetchedAt),
+				codexWeeklyMeter: activeProvider === "openai-codex" ? toQuotaMeter(windows.filter((window) =>
+					(window.windowSeconds ?? 0) >= 6 * 24 * 60 * 60 &&
+					(window.windowSeconds ?? 0) <= 8 * 24 * 60 * 60), fetchedAt) : undefined,
+			};
 			ctx.ui.setStatus(EXTENSION_ID, status);
-			meterSnapshot = { status, meter: toQuotaMeter(windows) };
 			return true;
 		} catch (error) {
+			meterSnapshot = {};
 			if (isStaleContextError(error) && activeContext === ctx) deactivate();
 			return false;
 		}
@@ -177,7 +186,7 @@ export function createStatusRefresher(fetchQuotas: FetchProviderQuotas = fetchPr
 				return;
 			}
 			const windows = toStatusWindows(result.data.windows);
-			setStatusSafely(ctx, formatStatusForFooter(ctx, windows), windows);
+			setStatusSafely(ctx, formatStatusForFooter(ctx, windows), windows, result.data.fetchedAt);
 		} catch (error) {
 			if (isStaleContextError(error)) {
 				if (activeContext === ctx) deactivate();
@@ -195,7 +204,11 @@ export function createStatusRefresher(fetchQuotas: FetchProviderQuotas = fetchPr
 
 	return {
 		getMeterSnapshot(): QuotaMeterSnapshot {
-			return { ...meterSnapshot, meter: meterSnapshot.meter && { ...meterSnapshot.meter } };
+			return {
+				...meterSnapshot,
+				meter: meterSnapshot.meter && { ...meterSnapshot.meter },
+				codexWeeklyMeter: meterSnapshot.codexWeeklyMeter && { ...meterSnapshot.codexWeeklyMeter },
+			};
 		},
 		async refreshFor(ctx: ExtensionContext, message?: MessageStartEvent["message"]): Promise<void> {
 			const provider = getContextProvider(ctx, message);

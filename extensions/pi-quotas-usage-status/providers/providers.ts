@@ -117,6 +117,15 @@ function codexWindowSeconds(value: unknown, fallback: number): number {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : fallback;
 }
 
+// Labels can use legacy defaults, but shared account meters need explicit data.
+function codexMeterWindowSeconds(window: any): number {
+  const percent = window.percent_left ?? window.remaining_percent ?? window.used_percent;
+  const seconds = window.limit_window_seconds;
+  return typeof percent === "number" && Number.isFinite(percent) &&
+    typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? seconds : 0;
+}
+
 function codexWindowLabel(windowSeconds: number): string {
   if (windowSeconds % (24 * 60 * 60) === 0)
     return `${windowSeconds / (24 * 60 * 60)}d`;
@@ -151,7 +160,7 @@ export function parseCodexUsage(data: any): QuotaWindow[] {
       label: codexWindowLabel(windowSeconds),
       usedPercent: percentLeftToUsedPercent(primary),
       resetsAt: parseDateish(primary.reset_at ?? primary.reset_time_ms),
-      windowSeconds,
+      windowSeconds: codexMeterWindowSeconds(primary),
       usedValue: percentLeftToUsedPercent(primary),
       limitValue: 100,
       showPace: false,
@@ -169,7 +178,7 @@ export function parseCodexUsage(data: any): QuotaWindow[] {
       label: codexWindowLabel(windowSeconds),
       usedPercent: percentLeftToUsedPercent(secondary),
       resetsAt: parseDateish(secondary.reset_at ?? secondary.reset_time_ms),
-      windowSeconds,
+      windowSeconds: codexMeterWindowSeconds(secondary),
       usedValue: percentLeftToUsedPercent(secondary),
       limitValue: 100,
       showPace: false,

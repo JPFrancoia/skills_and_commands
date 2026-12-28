@@ -1,7 +1,7 @@
 /**
  * pi-sidebar — fixed right sidebar for this Pi setup.
  *
- * Shows session/model/context/turns/cost, rpiv-todo, extension statuses, and
+ * Shows session/model/context/turns/cost/tokens, rpiv-todo, extension statuses, and
  * root+nested-repository Git changes. Try without installing globally:
  *   pi --tui-mode fullscreen -e /absolute/path/to/extensions/pi-sidebar
  *
@@ -41,10 +41,18 @@ const BEGIN_SYNC = "\x1b[?2026h";
 const END_SYNC = "\x1b[?2026l";
 
 type Usage = {
+	input?: number;
+	output?: number;
+	cacheRead?: number;
+	cacheWrite?: number;
 	cost?: { total?: number };
 };
 
 type SessionStats = {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
 	cost: number;
 	turns: number;
 	contextEdits: number;
@@ -126,6 +134,10 @@ type SidebarState = {
 };
 
 const EMPTY_STATS: SessionStats = {
+	input: 0,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
 	cost: 0,
 	turns: 0,
 	contextEdits: 0,
@@ -139,8 +151,12 @@ function nonNegativeNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-function addUsage(stats: SessionStats, usage: Usage | undefined): void {
-	stats.cost += nonNegativeNumber(usage?.cost?.total) ?? 0;
+function addUsage(stats: SessionStats, usage: Usage | undefined, coveredCost = 0): void {
+	stats.input += nonNegativeNumber(usage?.input) ?? 0;
+	stats.output += nonNegativeNumber(usage?.output) ?? 0;
+	stats.cacheRead += nonNegativeNumber(usage?.cacheRead) ?? 0;
+	stats.cacheWrite += nonNegativeNumber(usage?.cacheWrite) ?? 0;
+	stats.cost += Math.max(0, (nonNegativeNumber(usage?.cost?.total) ?? 0) - coveredCost);
 }
 
 function computeSessionStats(entries: readonly unknown[]): SessionStats {
@@ -197,7 +213,7 @@ function computeSessionStats(entries: readonly unknown[]): SessionStats {
 			stats.turns++;
 			addUsage(stats, entry.message.usage);
 		} else if (entry.message?.role === "toolResult") {
-			stats.cost += Math.max(0, (nonNegativeNumber(entry.message.usage?.cost?.total) ?? 0) - (coveredByRoot.get(entry.message.toolCallId ?? "") ?? 0));
+			addUsage(stats, entry.message.usage, coveredByRoot.get(entry.message.toolCallId ?? "") ?? 0);
 		}
 	}
 	return stats;
@@ -805,7 +821,8 @@ async function fetchCodexWeeklyQuota(ctx: ExtensionContext): Promise<CodexWeekly
 		signal: AbortSignal.timeout(10_000),
 	});
 	if (!response.ok) return undefined;
-	return parseCodexWeeklyQuota(await response.json());
+	const quota = parseCodexWeeklyQuota(await response.json());
+	return quota && { ...quota, fetchedAt: Date.now() };
 }
 
 function formatQuotaReset(resetAt: number, now = Date.now()): string {
@@ -923,10 +940,15 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 		: "—";
 	const usageStatus = cleanStatusText((statuses.get("pi-quotas-usage") ?? "").replace(/cap:((?:\x1b\[[0-9;:]*m)*)OK\b/g, "$1"));
 	const codex = model?.provider === "openai-codex";
-	const quota = codex ? state.codexWeeklyQuota : undefined;
+	const snapshot = state.quotaMeterSnapshot?.status === statuses.get("pi-quotas-usage") ? state.quotaMeterSnapshot : undefined;
+	const weeklySnapshot = snapshot?.codexWeeklyMeter;
+	const accountQuota = state.codexWeeklyQuota;
+	const quota = codex
+		? weeklySnapshot && (!accountQuota || (weeklySnapshot.fetchedAt ?? 0) >= (accountQuota.fetchedAt ?? 0))
+			? weeklySnapshot : accountQuota
+		: undefined;
 	const remaining = quota?.remaining ?? quotaRemaining(usageStatus);
-	const snapshot = state.quotaMeterSnapshot;
-	const meterQuota = quota ?? (snapshot?.status === statuses.get("pi-quotas-usage") ? snapshot?.meter : undefined);
+	const meterQuota = quota ?? snapshot?.meter;
 	const pace = remaining !== undefined ? evenPaceRemaining(meterQuota) : undefined;
 	const lines = [
 		...titleLines.map((line) => theme.fg("text", theme.bold(line))),
@@ -935,6 +957,8 @@ function renderCore(state: SidebarState, theme: Theme, width: number, statuses: 
 		...row("📝 ctx edits", theme.fg("text", String(state.stats.contextEdits)), 15),
 		...row("🔄 turns", theme.fg("text", String(state.stats.turns)), 15),
 		...row("💰 cost", theme.fg("text", `$${(state.stats.cost + [...state.subagentRuns.values()].reduce((sum, run) => sum + run.cost, 0)).toFixed(3)}`), 15),
+		...row("tokens", theme.fg("text", `in ${formatNumber(state.stats.input)} · out ${formatNumber(state.stats.output)}`), width < 30 ? 7 : 15),
+		...row("cache", theme.fg("text", `read ${formatNumber(state.stats.cacheRead)} · write ${formatNumber(state.stats.cacheWrite)}`), width < 30 ? 7 : 15),
 		"",
 		...meter("ctx", usage?.percent, theme.fg("text", contextText), true),
 	];

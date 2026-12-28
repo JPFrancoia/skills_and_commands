@@ -29,7 +29,7 @@ export type QuotasErrorKind =
 export type QuotasResult =
   | {
       success: true;
-      data: { windows: QuotaWindow[]; provider: SupportedQuotaProvider };
+      data: { windows: QuotaWindow[]; provider: SupportedQuotaProvider; fetchedAt?: number };
     }
   | { success: false; error: { message: string; kind: QuotasErrorKind } };
 

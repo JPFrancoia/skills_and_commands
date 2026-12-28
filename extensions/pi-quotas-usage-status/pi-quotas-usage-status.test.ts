@@ -10,6 +10,8 @@ import usageStatusExtension, {
 } from "./pi-quotas-usage-status.ts";
 import { parseCodexUsage, parseSyntheticUsage } from "./providers/providers.ts";
 import type { QuotasResult } from "./types/quotas.ts";
+import { fetchProviderQuotas } from "./lib/quotas.ts";
+import { PROVIDER_FETCHERS } from "./providers/fetch.ts";
 
 function assistant(provider: string, api = "test"): any {
 	return { role: "assistant", provider, api, stopReason: "stop" };
@@ -164,6 +166,36 @@ function createContext(provider: string, api = "test", branch: unknown[] = []) {
 }
 
 {
+	const originalFetcher = PROVIDER_FETCHERS.zai;
+	const originalNow = Date.now;
+	let clock = 1_000;
+	let calls = 0;
+	try {
+		Date.now = () => clock;
+		PROVIDER_FETCHERS.zai = async () => {
+			calls++;
+			return { success: true, data: { provider: "zai", windows: [] } };
+		};
+		const auth = { get: () => undefined, getApiKey: async () => undefined };
+		const first = await fetchProviderQuotas(auth, "zai", { force: true });
+		assert.ok(first.success);
+		assert.equal(first.data.fetchedAt, 1_000);
+		clock = 2_000;
+		const cached = await fetchProviderQuotas(auth, "zai");
+		assert.ok(cached.success);
+		assert.equal(cached.data.fetchedAt, 1_000, "cache hits do not claim a fresh fetch");
+		assert.equal(calls, 1);
+		const fresh = await fetchProviderQuotas(auth, "zai", { force: true });
+		assert.ok(fresh.success);
+		assert.equal(fresh.data.fetchedAt, 2_000);
+		assert.equal(calls, 2);
+	} finally {
+		Date.now = originalNow;
+		PROVIDER_FETCHERS.zai = originalFetcher;
+	}
+}
+
+{
 	let fail = false;
 	const fetchQuotas = async (): Promise<QuotasResult> => fail
 		? { success: false, error: { kind: "network", message: "offline" } }
@@ -178,18 +210,92 @@ function createContext(provider: string, api = "test", branch: unknown[] = []) {
 	assert.equal(snapshot.status, statuses.at(-1));
 	assert.equal(snapshot.meter?.remaining, 60);
 	assert.equal(snapshot.meter?.windowSeconds, 604_800);
+	assert.equal(snapshot.codexWeeklyMeter?.remaining, 60);
+	assert.equal(snapshot.codexWeeklyMeter?.windowSeconds, 604_800);
+	snapshot.codexWeeklyMeter!.remaining = 0;
+	assert.equal(refresher.getMeterSnapshot().codexWeeklyMeter?.remaining, 60, "weekly snapshot is isolated");
 	snapshot.meter!.remaining = 0;
 	assert.equal(refresher.getMeterSnapshot().meter?.remaining, 60, "snapshot is isolated");
 	fail = true;
 	await refresher.refreshFor(ctx);
 	assert.equal(refresher.getMeterSnapshot().meter, undefined, "errors clear timing");
+	assert.equal(refresher.getMeterSnapshot().codexWeeklyMeter, undefined, "errors clear weekly timing");
 	fail = false;
 	await refresher.refreshFor(ctx);
 	await refresher.refreshFor(createContext("unsupported").ctx);
 	assert.equal(refresher.getMeterSnapshot().meter, undefined, "provider changes clear timing");
+	assert.equal(refresher.getMeterSnapshot().codexWeeklyMeter, undefined);
 	await refresher.refreshFor(ctx);
 	refresher.stop(ctx);
 	assert.equal(refresher.getMeterSnapshot().meter, undefined, "shutdown clears timing");
+	assert.equal(refresher.getMeterSnapshot().codexWeeklyMeter, undefined);
+}
+
+{
+	let usedPercent = 40;
+	let resetAt = Date.now() + 86_400_000;
+	const refresher = createStatusRefresher(async () => ({
+		success: true, data: { provider: "openai-codex", fetchedAt: 1_000, windows: [
+			{ provider: "openai-codex", label: "short", usedPercent: 80,
+				resetsAt: new Date(resetAt), windowSeconds: 18_000 },
+			{ provider: "openai-codex", label: "account", usedPercent,
+				resetsAt: new Date(resetAt), windowSeconds: 604_800 },
+		] },
+	}) as never);
+	const { ctx } = createContext("openai-codex");
+	const publications: Array<{ status: string | undefined; snapshot: ReturnType<typeof refresher.getMeterSnapshot> }> = [];
+	ctx.ui.setStatus = (_key, status) => {
+		publications.push({ status, snapshot: refresher.getMeterSnapshot() });
+	};
+	for (const used of [40, 50, 50]) {
+		usedPercent = used;
+		resetAt += 1_000;
+		await refresher.refreshFor(ctx);
+		const { status, snapshot } = publications.at(-1)!;
+		assert.ok(status);
+		assert.equal(snapshot.status, status, "the status redraw already sees matching timing");
+		assert.equal(snapshot.meter?.remaining, 20, "virtual models retain the tightest window");
+		assert.equal(snapshot.codexWeeklyMeter?.remaining, 100 - usedPercent);
+		assert.equal(snapshot.codexWeeklyMeter?.fetchedAt, 1_000, "snapshot retains actual fetch time");
+		assert.equal(snapshot.codexWeeklyMeter?.resetAt, resetAt,
+			"timing refreshes even when the rendered quota text is identical");
+	}
+	assert.equal(publications.filter(({ status }) => status).length, 3);
+	ctx.ui.setStatus = () => { throw new Error("UI unavailable"); };
+	await refresher.refreshFor(ctx);
+	assert.equal(refresher.getMeterSnapshot().meter, undefined, "failed publication clears timing");
+	assert.equal(refresher.getMeterSnapshot().codexWeeklyMeter, undefined);
+}
+
+{
+	for (const provider of ["openai-codex", "zai"]) {
+		for (const periods of [[18_000, 604_800], [604_800, 18_000], [18_000]]) {
+			const refresher = createStatusRefresher(async () => ({ success: true, data: { provider,
+				windows: periods.map((windowSeconds) => ({ provider, label: "quota", usedPercent: 40,
+					resetsAt: new Date(Date.now() + 3_600_000), windowSeconds })),
+			} }) as never);
+			await refresher.refreshFor(createContext(provider).ctx);
+			assert.equal(refresher.getMeterSnapshot().codexWeeklyMeter?.windowSeconds,
+				provider === "openai-codex" && periods.includes(604_800) ? 604_800 : undefined,
+				"only a Codex weekly period supplies the account meter, regardless of order");
+		}
+	}
+}
+
+{
+	for (const slot of ["primary_window", "secondary_window"]) {
+		for (const window of [{}, { limit_window_seconds: 604_800 }, { used_percent: 20 },
+			{ used_percent: NaN, limit_window_seconds: 604_800 },
+			{ used_percent: 20, limit_window_seconds: -1 }]) {
+			const windows = parseCodexUsage({ rate_limit: { [slot]: window } });
+			const refresher = createStatusRefresher(async () => ({ success: true,
+				data: { provider: "openai-codex", fetchedAt: 2_000, windows },
+			}) as never);
+			await refresher.refreshFor(createContext("openai-codex").ctx);
+			assert.equal(refresher.getMeterSnapshot().codexWeeklyMeter, undefined,
+				"inferred or malformed windows cannot replace valid direct account data");
+		}
+	}
 }
 
 {
@@ -261,7 +367,7 @@ function createContext(provider: string, api = "test", branch: unknown[] = []) {
 	extensionHandlers.get("session_start")!({}, unsupported.ctx);
 	const request: any = { sessionId: "session-1" };
 	busHandlers.get("pi-quotas-usage:meter")!(request);
-	assert.deepEqual(request.snapshot, { status: undefined, meter: undefined });
+	assert.deepEqual(request.snapshot, { status: undefined, meter: undefined, codexWeeklyMeter: undefined });
 	const unrelated: any = { sessionId: "different-session" };
 	busHandlers.get("pi-quotas-usage:meter")!(unrelated);
 	assert.equal(unrelated.snapshot, undefined);

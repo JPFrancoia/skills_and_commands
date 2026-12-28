@@ -26,7 +26,7 @@ pi remove "$PWD/extensions/pi-sidebar"
 ## Displayed data
 
 - conversation name, with the first user message as fallback;
-- model, thinking level, cwd, context use, accepted context edits on the active branch, turns, and cost;
+- model, thinking level, cwd, context use, accepted context edits on the active branch, turns, cost, and cumulative input/output and cache tokens;
 - one quota bar, with weekly Codex headroom or the tightest remaining percentage from quota statuses;
 - main-agent runtime and cost, plus foreground children and detached async children from the active session;
 - `rpiv-todo` tasks from the active session branch;
@@ -43,16 +43,20 @@ The sidebar uses Pi's active theme, with side padding and compact section divide
 - The Conversation section uses compact rows without a surrounding frame.
 - Long titles wrap onto two lines before truncation. Long model and quota lines wrap within the available width.
 - The model row uses the footer format: `(jev) auto • high → gpt-6-astra • high`.
-- 📝 ctx edits, 🔄 turns, and 💰 cost appear directly below the working directory with aligned values.
+- 📝 ctx edits, 🔄 turns, and 💰 cost appear directly below the working directory with aligned values. Two rows follow: `tokens` (`in` and `out`) and `cache` (`read` and `write`).
 - The `ctx` and `quota` bars each have a blank line above them. Extension status values follow the quota details.
 
 The context-edit count includes accepted Freehand replacements, not individual disk writes. Invalid, no-op, and provider-rejected edits do not count. The sidebar counts markers on the active branch. Reload, resume, fork, and tree navigation follow session history. Manual compaction retains earlier branch markers. An edit made before this feature does not count retroactively. Compaction usage still contributes to conversation cost.
 
+Token totals sum recorded assistant, tool, standalone usage, compaction and branch-summary usage on the active branch. They update when a response completes and replay after reload, resume, compaction and tree navigation. They measure cumulative processing, not the current context size: sending the same context again counts again. Input is uncached input; cache reads and writes are separate categories, not included in the displayed input count. Values use compact `k`/`M` formatting. Missing token fields contribute zero; invalid or negative counts are ignored.
+
+Child tokens count only when Pi attributes them to usage records on this branch. Detached child cost snapshots do not supply token totals, so token coverage can differ from conversation cost. No tokens are estimated from dollar amounts. Run `/reload` in existing sessions to load the updated local sidebar.
+
 The bars use 14 cells when space permits. Partial blocks show small percentages instead of rounding them to an empty bar. Context shows the percentage used and token counts. Quota shows the percentage remaining.
 
-A white vertical tick inside the quota bar marks even pace: the percentage that should remain if use is spread evenly until reset. For example, with 1.5 days left in a seven-day period, it sits near 21%. Fill beyond the tick means slower use; fill short of it means faster use. The tick replaces one cell, so the bar keeps its width. Its position moves on redraws without waiting for a quota fetch.
+A white vertical tick inside the quota bar marks even pace: the percentage that should remain if use is spread evenly until reset. For example, with 1.5 days left in a seven-day period, it sits near 21%. Fill beyond the tick means slower use; fill short of it means faster use. The tick replaces one cell, so the bar keeps its width. Its position moves on redraws without waiting for a quota fetch. Movement is limited to whole cells: on a 14-cell weekly bar, adjacent positions are about 13 hours apart. The quota percentage can change many times before the tick visibly moves.
 
-For direct Codex, the tick uses the weekly account window's actual duration and reset. Otherwise, `pi-quotas-usage-status` supplies timing for the lowest displayed remaining percentage; rounded ties use the first window. The sidebar reads a synchronous, session-scoped `pi-quotas-usage:meter` snapshot and checks that it matches the current footer text. Unknown, invalid, or expired timing hides the tick. Synthetic weekly credits have no tick because their timestamp describes a partial daily refill, not a full quota reset. Other text-only quota sources keep their existing bars without a tick. Reload both updated extensions with `/reload`.
+For direct Codex, the tick uses the weekly account window's actual duration and reset. When `pi-quotas-usage-status` supplies a matching weekly snapshot, both the bar fill and tick use that refresh unless the separate account request is newer. Actual fetch timestamps choose between these sources; reading cached footer data does not make it newer. Codex windows without explicit numeric usage and duration cannot supply timing or replace valid direct account data. The separate account request also remains a fallback when no weekly snapshot exists. Otherwise, `pi-quotas-usage-status` supplies timing for the lowest displayed remaining percentage; rounded ties use the first window. The sidebar reads a synchronous, session-scoped `pi-quotas-usage:meter` snapshot and checks that it matches the current footer text. The quota extension publishes timing before requesting a status redraw, so the first paint receives the updated percentage and timing together. Unknown, invalid, or expired timing hides the tick. Synthetic weekly credits have no tick because their timestamp describes a partial daily refill, not a full quota reset. Other text-only quota sources keep their existing bars without a tick. Reload both updated extensions with `/reload`.
 
 For virtual models, the arrow shows the physical model and thinking level of the latest successful response. Failed and aborted responses do not replace that route. Without a successful response, the model line shows only the selection. Physical model selections do not show an arrow.
 
@@ -94,7 +98,7 @@ Each task appears on one line with its status, subject, and active label when pr
 
 For direct Codex selections, the quota bar shows the weekly account percentage remaining, not usage attributed to the current conversation. The detailed `pi-quotas-usage` status appears once beside the bar, for example `7d: 100% left (in 6d20h53m)`. There is no duplicate `Codex 7d` label or separate reset line. Without a quota status, the account value supplies a compact `7d: 83% left (in 6d)` fallback; the reset is omitted when unknown. Session metrics appear before both bars.
 
-The extension resolves the current Codex OAuth token through Pi and queries OpenAI's account-usage endpoint. It refreshes at session start, after completed agent runs, on Codex model selection, and on `/sidebar refresh`. Tokens and responses remain in memory and are never logged or persisted. Pending requests show `Loading account quota…`. Authentication, request, or response failures show `Account quota unavailable`.
+The extension resolves the current Codex OAuth token through Pi and queries OpenAI's account-usage endpoint. The fallback request refreshes at session start, after completed agent runs, on Codex model selection, and on `/sidebar refresh`. When the quota extension supplies newer weekly account data, the bar and tick also receive its 60-second and turn-based refreshes. An older cached footer value cannot override a newer manual account refresh. Tokens and responses remain in memory and are never logged or persisted. Pending requests show `Loading account quota…`. Authentication, request, or response failures show `Account quota unavailable`.
 
 ## Commands
 
@@ -165,7 +169,11 @@ Session-card checks covered virtual-model replay, the selected and routed thinki
 
 The compact two-bar layout passed adjacent tests and real Pi reload, width, hiding, and restoration checks. Dark and light screenshots were inspected. Synthetic fixtures and terminal captures are under `/tmp/pi-sidebar-simple-bars-proof/`. No live model request was needed.
 
+The token rows passed the adjacent sidebar suite, including usage aggregation, response timing, reload, compaction, tree navigation and width checks. Synthetic xterm renders were inspected at widths 20, 40 and 53; captures are under `/tmp/pi-sidebar-tokens-proof/`. No live Pi reload or provider request was performed.
+
 The even-pace tick passed both adjacent quota and sidebar test suites. Synthetic xterm fixtures were visually inspected for slower use, faster use, period start, and expired timing. The captures are under `/tmp/pi-quota-pace-proof/`. This check did not reload a live Pi session or make model or provider requests.
+
+Quota-refresh regression tests also cover timing availability inside `setStatus`, the first sidebar frame after a refresh, repeated quota text with changed timing, weekly-window order, provider isolation, cache timestamps, newer manual account results and fallback. These checks use in-memory data and a controlled clock; no live reload or provider request was performed.
 
 Original trial captures are under `/tmp/pi-sidebar-proof/`. Dashboard captures and screenshots are under `/tmp/pi-sidebar-dashboard-proof/`. These files are temporary. The compact layout retains the same fullscreen risks.
 
