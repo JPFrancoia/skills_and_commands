@@ -11,12 +11,11 @@ const USAGE = `Usage: dream <command> --config <file.json>
   context                       Serve a SessionStart hook. Reads the hook JSON from standard input.
   note --session <id> --kind <kind> --subject <text> [--project <folder>] [--memory-path <file.md>]
                                 Record a note. Reads the statement from standard input.
-  start [--all] [count] [--yes] Start a background batch for this project.
+  start [--all] [count] [--yes] Start a background batch; apply it automatically on success.
   check --all|<file.md>... [--yes]
                                 Check accepted memory against retained evidence.
   status [job-id]               Show session coverage, pending notes, and jobs.
-  review [job-id]               Publish the review branch and write the review file.
-  apply [job-id] [--yes]        Merge a reviewed job into accepted memory.
+  review [job-id]               Write a batch audit with its diff and evidence.
   discard [job-id] [--yes]      Delete a job's branch and candidate files.
   resume [job-id] [--yes]       Resume a failed job.
 
@@ -28,7 +27,7 @@ Note kinds: ${NOTE_KINDS.join(", ")}.
 `;
 
 const COMMANDS = { start: "startDream", check: "startCheck", status: "statusDream", review: "reviewDream",
-  apply: "applyDream", discard: "discardDream", resume: "resumeDream" };
+  discard: "discardDream", resume: "resumeDream" };
 
 const args = process.argv.slice(2);
 

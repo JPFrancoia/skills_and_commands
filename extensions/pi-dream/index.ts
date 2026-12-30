@@ -5,7 +5,7 @@ import { getAgentDir, SessionManager, type ExtensionAPI, type ExtensionContext }
 import { Type } from "typebox";
 import { NOTE_KINDS as FINDING_KINDS, SUBJECT_LIMIT, STATEMENT_LIMIT, loadNotes, writeNote, withLock, reconcileJobs } from "../../clis/dream/store.mjs";
 import { buildMemoryIndex, buildNoteIndex, displayFolder, loadConfig, resolveConfig } from "../../clis/dream/context.mjs";
-import { startDream, startCheck, resumeDream, statusDream, reviewDream, applyDream, discardDream, latestJobDir, jobProgress, readJob } from "../../clis/dream/service.mjs";
+import { startDream, startCheck, resumeDream, statusDream, reviewDream, discardDream, latestJobDir, jobProgress, readJob } from "../../clis/dream/service.mjs";
 export { applyReviewBranch, createCandidateSnapshot, initializeMemoryStore } from "../../clis/dream/service.mjs";
 
 export type DreamConfig = ReturnType<typeof resolveConfig>;
@@ -144,12 +144,11 @@ export function registerDream(pi: ExtensionAPI, readConfig: () => DreamConfig): 
   });
 
   const operations = [
-    ["dream", "Start a reviewed background memory batch: /dream [--all] [count]", startDream],
+    ["dream", "Start an automatically applied background memory batch: /dream [--all] [count]", startDream],
     ["dream-check", "Check memory: /dream-check --all or /dream-check <file.md> [file.md ...]", startCheck],
     ["dream-resume", "Resume unfinished work: /dream-resume [job-id]", resumeDream],
     ["dream-status", "Show project coverage and worker progress: /dream-status [job-id]", statusDream],
-    ["dream-review", "Publish and review a batch: /dream-review [job-id]", reviewDream],
-    ["dream-apply", "Fast-forward a reviewed branch: /dream-apply [job-id]", applyDream],
+    ["dream-review", "Audit a batch and its evidence: /dream-review [job-id]", reviewDream],
     ["dream-discard", "Discard a batch branch: /dream-discard [job-id]", discardDream],
   ] as const;
   for (const [name, description, operation] of operations) {

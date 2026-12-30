@@ -688,7 +688,6 @@ try {
   registerDream(pi, () => resolveConfig(dreamSettings, tempRoot, { memory: { writeDir: join(homedir(), ".pi", "agent", "memory") } }));
   assert.deepEqual([...commands.keys()].sort(), [
     "dream",
-    "dream-apply",
     "dream-check",
     "dream-discard",
     "dream-resume",
@@ -747,6 +746,8 @@ try {
       assert.match(confirmation, /worker model openai-codex\/gpt-test/);
       assert.match(confirmation, /orchestrator model openai-codex\/gpt-test/);
       assert.match(confirmation, /source messages from selected sessions and notes/);
+      assert.match(confirmation, /automatically updates accepted memory/);
+      assert.match(confirmation, /removes these notes from the inbox/);
     }
   } finally {
     SessionManager.list = originalList;
@@ -836,17 +837,19 @@ try {
     assert.equal(manifest.orchestratorThinking, "medium");
     const deadline = Date.now() + 5_000;
     let state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
-    while (["queued", "running"].includes(state.status)) {
+    while (["queued", "running", "ready"].includes(state.status)) {
       if (Date.now() > deadline) throw new Error("The role model command did not finish.");
       await new Promise((resolve) => setTimeout(resolve, 20));
       state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
     }
-    assert.equal(state.status, "ready", state.error);
+    assert.equal(state.status, "applied", state.error);
     assert.deepEqual(readFileSync(join(dir, "models.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)), [
       { phase: "extract", model: "pool/model" },
       { phase: "consolidate", model: "other/orchestrator" },
     ]);
-    assert.equal(git(roleMemory, "rev-parse", "HEAD"), manifest.base.baseCommit);
+    assert.equal(git(roleMemory, "rev-parse", "HEAD"), state.publishedCommit);
+    assert.notEqual(state.publishedCommit, manifest.base.baseCommit);
+    assert.throws(() => git(roleMemory, "rev-parse", "--verify", `refs/heads/dream/${id}`));
   } finally {
     SessionManager.list = originalList;
     SessionManager.open = originalOpen;
@@ -1009,6 +1012,7 @@ try {
     "dream_memory_read",
     "dream_review",
     "dream_source_batch",
+    "dream_source_list",
     "dream_source_read",
     "dream_source_search",
   ]);
@@ -1127,7 +1131,7 @@ try {
 
   const runnerLive = join(tempRoot, "runner-live");
   const runnerCandidate = join(tempRoot, "runner-candidate");
-  const runnerJob = join(tempRoot, "runner-job");
+  const runnerJob = join(tempRoot, "runner-home", "jobs", "runner-job");
   const runnerTranscripts = join(runnerJob, "transcripts");
   dreamTest.initializeMemoryStore(runnerLive);
   const runnerBase = dreamTest.createCandidateSnapshot(runnerLive, runnerCandidate);
@@ -1198,7 +1202,7 @@ try {
     }),
   );
   assert.deepEqual(await runJob(runnerManifestPath, { piBin: fakePi, timeoutMs: 5_000 }), {
-    status: "ready",
+    status: "applied",
   });
   assert.deepEqual(
     readFileSync(join(runnerJob, "fake-calls"), "utf8").trim().split("\n").sort(),
@@ -1214,15 +1218,16 @@ try {
   const runnerState = JSON.parse(
     readFileSync(join(runnerJob, "state.json"), "utf8"),
   );
-  assert.equal(runnerState.status, "ready");
+  assert.equal(runnerState.status, "applied");
   assert.equal(runnerState.completed, 3);
   assert.deepEqual(runnerState.runningSessionIds, []);
   assert.equal(
-    Number(git(runnerLive, "rev-list", "--count", `${runnerBase.baseCommit}..dream/runner-job`)),
+    Number(git(runnerLive, "rev-list", "--count", `${runnerBase.baseCommit}..${runnerState.publishedCommit}`)),
     1,
   );
-  assert.equal(git(runnerLive, "log", "-1", "--format=%s", "dream/runner-job"), "Dream batch runner-job");
-  assert.equal(git(runnerLive, "rev-parse", "HEAD"), runnerBase.baseCommit);
+  assert.equal(git(runnerLive, "log", "-1", "--format=%s", runnerState.publishedCommit), "Dream batch runner-job");
+  assert.equal(git(runnerLive, "rev-parse", "HEAD"), runnerState.publishedCommit);
+  assert.throws(() => git(runnerLive, "rev-parse", "--verify", "refs/heads/dream/runner-job"));
   assert.equal(existsSync(join(runnerCandidate, ".git")), false);
   assert.deepEqual(
     readFileSync(join(runnerJob, "writes.jsonl"), "utf8")
@@ -1271,7 +1276,7 @@ try {
   chmodSync(limitPi, 0o755);
   for (const requested of [undefined, 100]) {
     const id = requested === undefined ? "limit-default" : "limit-capped";
-    const dir = join(tempRoot, id);
+    const dir = join(tempRoot, "limit-home", "jobs", id);
     const candidate = join(dir, "candidate");
     const base = dreamTest.createCandidateSnapshot(runnerLive, candidate);
     const transcripts = Array.from({ length: 100 }, (_, index) => ({
@@ -1286,7 +1291,7 @@ try {
     }));
     writeFileSync(join(dir, "state.json"), JSON.stringify({ id, status: "queued", completed: 0, total: 100 }));
     writeFileSync(join(dir, "counts.json"), JSON.stringify({ active: 0, peak: 0, calls: [] }));
-    assert.deepEqual(await runJob(manifestPath, { piBin: limitPi, timeoutMs: 10_000 }), { status: "ready" });
+    assert.deepEqual(await runJob(manifestPath, { piBin: limitPi, timeoutMs: 10_000 }), { status: "applied" });
     const counts = JSON.parse(readFileSync(join(dir, "counts.json"), "utf8"));
     assert.equal(counts.active, 0);
     assert.equal(counts.peak, 10);
@@ -1294,12 +1299,13 @@ try {
     const state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
     assert.equal(state.completed, 100);
     assert.equal(state.concurrency, 10);
-    assert.equal(git(runnerLive, "rev-parse", "HEAD"), base.baseCommit);
+    assert.equal(git(runnerLive, "rev-parse", "HEAD"), state.publishedCommit);
+    assert.equal(git(runnerLive, "diff", "--name-only", base.baseCommit, state.publishedCommit), "");
   }
 
   const conflictLive = join(tempRoot, "conflict-live");
   const conflictCandidate = join(tempRoot, "conflict-candidate");
-  const conflictJob = join(tempRoot, "conflict-job");
+  const conflictJob = join(tempRoot, "conflict-home", "jobs", "conflict-job");
   const conflictTranscripts = join(conflictJob, "transcripts");
   dreamTest.initializeMemoryStore(conflictLive);
   mkdirSync(join(conflictLive, "global"), { recursive: true });
@@ -1370,7 +1376,7 @@ try {
     }),
   );
   assert.deepEqual(await runJob(conflictManifestPath, { piBin: conflictPi }), {
-    status: "ready",
+    status: "applied",
   });
   const conflictCalls = readFileSync(join(conflictJob, "conflict-calls"), "utf8")
     .trim()
@@ -1399,7 +1405,7 @@ try {
   assert.ok(!poolStarts.includes(4), "no new worker starts after a failure");
 
   const phaseLive = join(tempRoot, "phase-live");
-  const phaseJob = join(tempRoot, "phase-job");
+  const phaseJob = join(tempRoot, "phase-home", "jobs", "phase-job");
   const phaseCandidate = join(phaseJob, "candidate");
   dreamTest.initializeMemoryStore(phaseLive);
   const phaseBase = dreamTest.createCandidateSnapshot(phaseLive, phaseCandidate);
@@ -1437,7 +1443,7 @@ try {
     sessionIds: phaseSessions.map((item) => item.sessionId), transcripts: phaseSessions, base: phaseBase,
   }));
   writeFileSync(join(phaseJob, "state.json"), JSON.stringify({ id: "phase-job", status: "queued", completed: 0, total: 3 }));
-  assert.deepEqual(await runJob(phaseManifest, { piBin: phasePi, timeoutMs: 5_000 }), { status: "ready" });
+  assert.deepEqual(await runJob(phaseManifest, { piBin: phasePi, timeoutMs: 5_000 }), { status: "applied" });
   const merged = readFileSync(join(phaseJob, "findings.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(merged.map((item) => [item.id, item.sessionId]), [["f1", "phase-a"], ["f2", "phase-b"]]);
   assert.equal(readFileSync(join(phaseJob, "seen-findings.jsonl"), "utf8"), readFileSync(join(phaseJob, "findings.jsonl"), "utf8"));
@@ -1450,7 +1456,7 @@ try {
   assert.match(readFileSync(join(phaseJob, "consolidate-args"), "utf8"), /dream_memory_list,dream_memory_read,dream_memory_edit/);
   assert.match(readFileSync(join(phaseJob, "extract-args"), "utf8"), /dream_memory_list,dream_memory_read,dream_finding/);
   assert.doesNotMatch(readFileSync(join(phaseJob, "extract-args"), "utf8"), /dream_memory_edit/);
-  assert.equal(git(phaseLive, "diff", "--name-only", "master..dream/phase-job"), "merged.md");
+  assert.equal(git(phaseLive, "diff", "--name-only", phaseBase.baseCommit, "HEAD"), "merged.md");
   assert.equal(JSON.parse(readFileSync(join(phaseJob, "state.json"), "utf8")).phase, undefined);
 
   const groups = runnerTest.groupFindings([
@@ -1521,36 +1527,30 @@ try {
   const batchPi = join(tempRoot, "batch-pi.sh");
   writeFileSync(batchPi, [
     "#!/bin/sh", "cat >/dev/null",
-    `touch "${tempRoot}/$PI_DREAM_SESSION_ID.started"`,
-    `while [ ! -f "${tempRoot}/batch-a.started" ] || [ ! -f "${tempRoot}/batch-b.started" ]; do sleep 0.01; done`,
-    'printf "---\\ndescription: Concurrent memory.\\n---\\n\\n%s\\n" "$PI_DREAM_SESSION_ID" > "$PI_DREAM_MEMORY_ROOT/$PI_DREAM_SESSION_ID.md"',
+    'if [ "$PI_DREAM_PHASE" = "extract" ]; then',
+    `  touch "${tempRoot}/$PI_DREAM_SESSION_ID.started"`,
+    `  while [ ! -f "${tempRoot}/batch-a.started" ] || [ ! -f "${tempRoot}/batch-b.started" ]; do sleep 0.01; done`,
+    '  printf "{\\\"sessionId\\\":\\\"%s\\\",\\\"kind\\\":\\\"preference\\\",\\\"subject\\\":\\\"reply style\\\",\\\"statement\\\":\\\"Use short replies.\\\",\\\"evidence\\\":[{\\\"entryId\\\":\\\"user-1\\\",\\\"quote\\\":\\\"Use short replies.\\\"}]}\\n" "$PI_DREAM_SESSION_ID" > "$PI_DREAM_FINDINGS"',
+    'else',
+    '  id=$(basename "$PI_DREAM_PARENT_JOB_DIR")',
+    '  printf -- "---\\ndescription: Concurrent memory.\\n---\\n\\n%s\\n" "$id" > "$PI_DREAM_MEMORY_ROOT/$id.md"',
+    'fi',
     successfulWorkerEnd,
-  ].join("\n").replace('printf "---', 'printf -- "---'));
+  ].join("\n"));
   chmodSync(batchPi, 0o755);
   const concurrentResults = await Promise.all([batchA, batchB].map((manifest) =>
     runJob(join(manifest.jobDir, "manifest.json"), { piBin: batchPi, timeoutMs: 5_000 })));
-  assert.deepEqual(concurrentResults.map((result) => result.status), ["ready", "ready"]);
-  assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), batchA.base.baseCommit);
+  assert.deepEqual(concurrentResults.map((result) => result.status), ["applied", "applied"]);
   assert.equal(git(concurrentMemory, "status", "--porcelain"), "");
-  assert.equal(git(concurrentMemory, "show", "dream/batch-a:keep.txt"), "Keep non-memory tracked files.");
-  assert.equal(git(concurrentMemory, "diff", "--name-only", "master..dream/batch-a"), "batch-a.md");
-  assert.equal(git(concurrentMemory, "diff", "--name-only", "master..dream/batch-b"), "batch-b.md");
+  assert.equal(git(concurrentMemory, "show", "HEAD:keep.txt"), "Keep non-memory tracked files.");
+  for (const batch of [batchA, batchB]) {
+    assert.match(readFileSync(join(concurrentMemory, `${batch.id}.md`), "utf8"), new RegExp(batch.id));
+    const state = JSON.parse(readFileSync(join(batch.jobDir, "state.json"), "utf8"));
+    git(concurrentMemory, "merge-base", "--is-ancestor", state.publishedCommit, "master");
+    assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", `refs/heads/dream/${batch.id}`));
+  }
   const candidates = [{ id: "batch-a" }, { id: "batch-b" }, { id: "free" }];
   assert.deepEqual(dreamTest.availableSessions(concurrentHome, candidates), [{ id: "free" }]);
-  git(concurrentMemory, "merge", "--ff-only", "dream/batch-a");
-  dreamTest.reconcileJobs(concurrentHome);
-  assert.deepEqual(dreamTest.loadProcessedSessions(join(concurrentHome, "state.json")), ["batch-a"]);
-  // Different files merge without a worker. The result is one merge commit with both parents.
-  const batchACommit = git(concurrentMemory, "rev-parse", "HEAD");
-  const batchBTip = git(concurrentMemory, "rev-parse", "dream/batch-b");
-  assert.equal(dreamTest.applyReviewBranch(batchB), "applied");
-  const mergedCommit = git(concurrentMemory, "rev-parse", "HEAD");
-  assert.equal(git(concurrentMemory, "rev-parse", "dream/batch-b"), mergedCommit);
-  assert.deepEqual(git(concurrentMemory, "rev-parse", `${mergedCommit}^1`, `${mergedCommit}^2`).split("\n"),
-    [batchACommit, batchBTip]);
-  assert.equal(git(concurrentMemory, "diff", "--name-only", batchACommit, mergedCommit), "batch-b.md");
-  assert.equal(git(concurrentMemory, "status", "--porcelain"), "");
-  dreamTest.reconcileJobs(concurrentHome);
   assert.deepEqual(dreamTest.loadProcessedSessions(join(concurrentHome, "state.json")), ["batch-a", "batch-b"]);
   assert.equal(git(concurrentMemory, "branch", "--show-current"), "master");
 
@@ -1560,6 +1560,10 @@ try {
     hasUI: true,
     ui: { confirm: async () => true, notify: (message: string) => notifications.push(message) },
   } as unknown as ExtensionContext;
+  async function resumeAndWait(manifest: { id: string; jobDir: string }, ctx = commandContext) {
+    await commands.get("dream-resume")!.handler(manifest.id, ctx);
+    return waitForJob(manifest.jobDir);
+  }
   process.env.PI_DREAM_HOME = concurrentHome;
   process.env.PI_DREAM_MEMORY_ROOT = concurrentMemory;
   const empty = makeJob("empty");
@@ -1568,7 +1572,7 @@ try {
     id: empty.id, status: "ready", completed: 1, total: 1,
     publishedCommit: emptyCommit, branch: "dream/empty",
   }));
-  assert.notEqual(emptyCommit, empty.base.baseCommit, "empty batches still need explicit acceptance");
+  assert.notEqual(emptyCommit, empty.base.baseCommit, "legacy empty batches retain a distinct published commit");
   await commands.get("dream-review")!.handler("empty", commandContext);
   assert.match(readFileSync(join(empty.jobDir, "diff.md"), "utf8"), /No file changes/);
   assert.match(notifications.at(-1)!, /dream\/empty/);
@@ -1581,13 +1585,15 @@ try {
     assert.match(notifications.at(-1)!, /batch-a: applied/);
     assert.match(notifications.at(-1)!, /empty: ready/);
     let emptyConfirmation = "";
-    await commands.get("dream-apply")!.handler("empty", {
+    await commands.get("dream-resume")!.handler("empty", {
       ...commandContext, ui: { ...commandContext.ui, confirm: async (_title: string, text: string) => { emptyConfirmation = text; return true; } },
     });
-    assert.match(emptyConfirmation, /This job changes no memory file\. Apply still marks 1 session\(s\) as processed and deletes 0 note\(s\) from the inbox\./);
+    assert.match(emptyConfirmation, /accepted memory|accept.*memory/i);
+    assert.equal((await waitForJob(empty.jobDir)).status, "applied");
     assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), emptyCommit);
     assert.ok(dreamTest.loadProcessedSessions(join(concurrentHome, "state.json")).includes("empty"));
     assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", "refs/heads/dream/empty"));
+    assert.equal(existsSync(join(empty.jobDir, "workers")), false, "accepting a ready job must not redo model work");
     projectSessionIds = ["batch-a", "batch-b", "empty"];
     await commands.get("dream-status")!.handler("", commandContext);
     assert.match(notifications.at(-1)!, /3 accepted, 0 reserved, 0 available, 3 total\./);
@@ -1621,10 +1627,10 @@ try {
     }
     const masterBeforeApply = git(concurrentMemory, "rev-parse", "HEAD");
     let declinedConfirmation = "";
-    await commands.get("dream-apply")!.handler(id, {
+    await commands.get("dream-resume")!.handler(id, {
       ...commandContext, ui: { ...commandContext.ui, confirm: async (_title: string, text: string) => { declinedConfirmation = text; return false; } },
     });
-    assert.match(declinedConfirmation, /This job changes 1 memory file\(s\)\./);
+    assert.match(declinedConfirmation, /accepted memory|accept.*memory/i);
     assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), masterBeforeApply);
     assert.equal(git(concurrentMemory, "rev-parse", `dream/${id}`), correctedCommit);
     assert.equal(JSON.parse(readFileSync(join(edited.jobDir, "state.json"), "utf8")).publishedCommit, originalCommit);
@@ -1635,7 +1641,7 @@ try {
       assert.match(report, /Correct the proposal/);
       assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), masterBeforeApply);
     }
-    await commands.get("dream-apply")!.handler(id, commandContext);
+    assert.equal((await resumeAndWait(edited)).status, "applied");
     assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), correctedCommit);
     assert.match(readFileSync(join(concurrentMemory, correctionPath), "utf8"), /User correction/);
     const acceptedState = JSON.parse(readFileSync(join(edited.jobDir, "state.json"), "utf8"));
@@ -1644,6 +1650,9 @@ try {
     assert.ok(dreamTest.loadProcessedSessions(join(concurrentHome, "state.json")).includes(id));
     assert.equal(git(concurrentMemory, "branch", "--show-current"), "master");
     assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", `refs/heads/dream/${id}`));
+    await commands.get("dream-review")!.handler(id, commandContext);
+    assert.match(readFileSync(join(edited.jobDir, "diff.md"), "utf8"), /User correction/);
+    assert.match(readFileSync(join(edited.jobDir, "diff.md"), "utf8"), /Correct the proposal/);
   }
 
   const refused = makeJob("refused-apply");
@@ -1652,7 +1661,9 @@ try {
     id: refused.id, status: "ready", publishedCommit: refusedCommit,
   }));
   writeFileSync(join(concurrentMemory, "local.txt"), "Uncommitted work.\n");
-  await assert.rejects(commands.get("dream-apply")!.handler(refused.id, commandContext), /local changes/);
+  const refusedResult = await resumeAndWait(refused);
+  assert.equal(refusedResult.status, "failed");
+  assert.match(refusedResult.error!, /local changes/);
   assert.equal(git(concurrentMemory, "rev-parse", "dream/refused-apply"), refusedCommit);
   rmSync(join(concurrentMemory, "local.txt"));
   writeFileSync(join(concurrentMemory, "accepted.txt"), "Another accepted commit.\n");
@@ -1660,12 +1671,12 @@ try {
   git(concurrentMemory, "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-m", "Advance accepted memory");
   // A moved master without a text conflict merges and applies in one command.
   const advancedCommit = git(concurrentMemory, "rev-parse", "HEAD");
-  await commands.get("dream-apply")!.handler(refused.id, commandContext);
+  assert.equal((await resumeAndWait(refused)).status, "applied");
   const refusedMerge = git(concurrentMemory, "rev-parse", "HEAD");
   assert.deepEqual(git(concurrentMemory, "rev-parse", `${refusedMerge}^1`, `${refusedMerge}^2`).split("\n"),
     [advancedCommit, refusedCommit]);
   assert.equal(JSON.parse(readFileSync(join(refused.jobDir, "state.json"), "utf8")).status, "applied");
-  assert.match(notifications.at(-1)!, /Applied Pi Dream job refused-apply\./);
+  assert.match(notifications.at(-1)!, /resumed/);
   assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", "refs/heads/dream/refused-apply"));
 
   const cleanupFailure = makeJob("cleanup-failure");
@@ -1676,16 +1687,18 @@ try {
   const refLock = join(concurrentMemory, ".git", "refs", "heads", "dream", "cleanup-failure.lock");
   writeFileSync(refLock, "Another Git process owns this lock.\n");
   try {
-    await commands.get("dream-apply")!.handler(cleanupFailure.id, commandContext);
+    assert.equal((await resumeAndWait(cleanupFailure)).status, "applied");
     assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), cleanupCommit);
     assert.equal(git(concurrentMemory, "rev-parse", "dream/cleanup-failure"), cleanupCommit);
     assert.equal(JSON.parse(readFileSync(join(cleanupFailure.jobDir, "state.json"), "utf8")).status, "applied");
     assert.ok(dreamTest.loadProcessedSessions(join(concurrentHome, "state.json")).includes(cleanupFailure.id));
-    assert.match(notifications.at(-1)!, /Applied Pi Dream job cleanup-failure, but the review branch could not be deleted\./);
+    assert.match(readFileSync(join(cleanupFailure.jobDir, "state.json"), "utf8"), /branch could not be deleted/);
+    await commands.get("dream-status")!.handler(cleanupFailure.id, commandContext);
+    assert.match(notifications.at(-1)!, /branch could not be deleted/);
   } finally {
     rmSync(refLock);
   }
-  assert.equal(git(concurrentMemory, "rev-parse", "dream/batch-a").length > 0, true);
+  assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", "refs/heads/dream/batch-a"));
 
   const missing = makeJob("missing-branch");
   dreamTest.publishJob(missing);
@@ -1747,10 +1760,11 @@ try {
   assert.match(resumeConfirmation, /worker model test\/model/);
   assert.match(resumeConfirmation, /orchestrator model other\/orchestrator \(medium reasoning\)/);
   assert.match(resumeConfirmation, /unfinished transcripts/);
+  assert.match(resumeConfirmation, /automatically updates accepted memory/);
   assert.equal(JSON.parse(readFileSync(join(cancelledResume.jobDir, "state.json"), "utf8")).status, "failed");
   await commands.get("dream-resume")!.handler(cancelledResume.id, { ...commandContext, hasUI: false });
   assert.equal(JSON.parse(readFileSync(join(cancelledResume.jobDir, "state.json"), "utf8")).status, "failed");
-  for (const status of ["ready", "applied", "discarded"]) {
+  for (const status of ["applied", "discarded"]) {
     writeFileSync(join(cancelledResume.jobDir, "state.json"), JSON.stringify({ id: cancelledResume.id, status }));
     await assert.rejects(commands.get("dream-resume")!.handler(cancelledResume.id, commandContext), /cannot resume/);
   }
@@ -1798,13 +1812,13 @@ try {
   try {
     await commands.get("dream-resume")!.handler(resumeCli.id, commandContext);
     const deadline = Date.now() + 5_000;
-    while (["running", "queued"].includes(JSON.parse(readFileSync(join(resumeCli.jobDir, "state.json"), "utf8")).status)) {
+    while (["running", "queued", "ready"].includes(JSON.parse(readFileSync(join(resumeCli.jobDir, "state.json"), "utf8")).status)) {
       if (Date.now() > deadline) throw new Error("The resume command did not finish.");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.equal(JSON.parse(readFileSync(join(resumeCli.jobDir, "state.json"), "utf8")).status, "ready");
+    assert.equal(JSON.parse(readFileSync(join(resumeCli.jobDir, "state.json"), "utf8")).status, "applied");
     assert.match(notifications.at(-1)!, /resumed/);
-    assert.match(git(concurrentMemory, "log", "-1", "--format=%s", "dream/resume-cli"), /Dream batch resume-cli/);
+    assert.match(git(concurrentMemory, "log", "-1", "--format=%s", "HEAD"), /Dream batch resume-cli/);
   } finally {
     if (originalPiBin === undefined) delete process.env.PI_DREAM_PI_BIN;
     else process.env.PI_DREAM_PI_BIN = originalPiBin;
@@ -1832,6 +1846,16 @@ try {
   assert.equal(git(concurrentMemory, "branch", "--show-current"), "master");
   assert.equal(existsSync(join(concurrentMemory, "legacy.md")), false);
   assert.equal(existsSync(join(legacy.candidateRoot, ".git")), true);
+  const legacyTip = git(concurrentMemory, "rev-parse", "dream/legacy");
+  const acceptedLegacy = await resumeAndWait(legacy);
+  assert.equal(acceptedLegacy.status, "applied", acceptedLegacy.error);
+  assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), legacyTip);
+  assert.equal(existsSync(join(legacy.jobDir, "workers")), false, "legacy ready resume must not repeat extraction");
+  assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", "refs/heads/dream/legacy"));
+  await commands.get("dream-review")!.handler("legacy", commandContext);
+  assert.match(readFileSync(join(legacy.jobDir, "diff.md"), "utf8"), /Legacy proposal/);
+  assert.match(readFileSync(join(legacy.jobDir, "diff.md"), "utf8"), /^\+Legacy\.$/m);
+
 
   const renamed = join(tempRoot, "rename-memory");
   dreamTest.initializeMemoryStore(renamed);
@@ -1901,7 +1925,7 @@ try {
     const deadline = Date.now() + 10_000;
     while (true) {
       const state = JSON.parse(readFileSync(join(jobDir, "state.json"), "utf8"));
-      if (!["queued", "running"].includes(state.status)) return state;
+      if (!["queued", "running", "ready"].includes(state.status) && !existsSync(join(jobDir, ".runner-lock"))) return state;
       if (Date.now() > deadline) throw new Error(`The job ${jobDir} did not finish.`);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -1921,14 +1945,14 @@ try {
     successfulWorkerEnd,
   ].join("\n"));
   chmodSync(refreshPi, 0o755);
-  assert.deepEqual(await runJob(join(refresh.jobDir, "manifest.json"), { piBin: refreshPi, timeoutMs: 5_000 }), { status: "ready" });
-  const movedMaster = git(concurrentMemory, "rev-parse", "master");
+  assert.deepEqual(await runJob(join(refresh.jobDir, "manifest.json"), { piBin: refreshPi, timeoutMs: 5_000 }), { status: "applied" });
+  const movedMaster = git(concurrentMemory, "rev-parse", "master^");
   assert.notEqual(movedMaster, refresh.base.baseCommit);
   assert.equal(JSON.parse(readFileSync(join(refresh.jobDir, "manifest.json"), "utf8")).base.baseCommit, movedMaster);
-  assert.equal(git(concurrentMemory, "rev-parse", "dream/refresh^"), movedMaster);
+  assert.equal(git(concurrentMemory, "rev-parse", "HEAD^"), movedMaster);
   assert.equal(existsSync(join(refresh.candidateRoot, "moved.md")), true);
 
-  // Two batches change the same line. A worker resolves the conflict before the user applies.
+  // Legacy ready jobs resume acceptance; a worker resolves conflicting changes automatically.
   const conflictA = makeJob("conflict-a");
   const conflictB = makeJob("conflict-b");
   for (const [job, text] of [[conflictA, "Side A."], [conflictB, "Side B."]] as const) {
@@ -1938,7 +1962,7 @@ try {
       id: job.id, status: "ready", completed: 1, total: 1, publishedCommit: commit, branch: `dream/${job.id}`,
     }));
   }
-  await commands.get("dream-apply")!.handler("conflict-a", commandContext);
+  assert.equal((await resumeAndWait(conflictA)).status, "applied");
   assert.equal(readState(conflictA.jobDir).status, "applied");
   const masterAfterA = git(concurrentMemory, "rev-parse", "HEAD");
   const conflictBTip = git(concurrentMemory, "rev-parse", "dream/conflict-b");
@@ -1955,8 +1979,8 @@ try {
   const savedPiBin = process.env.PI_DREAM_PI_BIN;
   try {
     process.env.PI_DREAM_PI_BIN = badMergePi;
-    await commands.get("dream-apply")!.handler("conflict-b", commandContext);
-    assert.match(notifications.at(-1)!, /master moved\. A worker resolves the merge for job conflict-b\./);
+    await commands.get("dream-resume")!.handler("conflict-b", commandContext);
+    assert.match(notifications.at(-1)!, /resumed/);
     const failedMerge = await waitForJob(conflictB.jobDir);
     assert.equal(failedMerge.status, "failed");
     assert.match(failedMerge.error!, /Conflict markers remain in conflict\.md\./);
@@ -1977,17 +2001,18 @@ try {
     process.env.PI_DREAM_PI_BIN = mergePi;
     await commands.get("dream-resume")!.handler("conflict-b", commandContext);
     const resolved = await waitForJob(conflictB.jobDir);
-    assert.equal(resolved.status, "ready", resolved.error);
-    const resolvedTip = git(concurrentMemory, "rev-parse", "dream/conflict-b");
+    assert.equal(resolved.status, "applied", resolved.error);
+    const resolvedTip = git(concurrentMemory, "rev-parse", "HEAD");
+    assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", "refs/heads/dream/conflict-b"));
     assert.equal(resolved.publishedCommit, resolvedTip);
     assert.deepEqual(git(concurrentMemory, "rev-parse", `${resolvedTip}^1`, `${resolvedTip}^2`).split("\n"), [masterAfterA, conflictBTip]);
-    assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), masterAfterA);
+    assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), resolvedTip);
     await commands.get("dream-review")!.handler("conflict-b", commandContext);
     const mergeReport = readFileSync(join(conflictB.jobDir, "diff.md"), "utf8");
     assert.match(mergeReport, /^\+Side B\.$/m);
     assert.doesNotMatch(mergeReport, /^-Side A\.$/m);
     assert.match(mergeReport, /Merge master into dream\/conflict-b/);
-    await commands.get("dream-apply")!.handler("conflict-b", commandContext);
+    assert.deepEqual(await runJob(join(conflictB.jobDir, "manifest.json"), { piBin: mergePi, resume: true }), { status: "applied" });
     assert.equal(git(concurrentMemory, "rev-parse", "HEAD"), resolvedTip);
     assert.equal(readFileSync(join(concurrentMemory, "conflict.md"), "utf8"), "---\ndescription: Conflicting memory.\n---\n\nSide A.\nSide B.\n");
     assert.equal(readState(conflictB.jobDir).status, "applied");
@@ -2047,7 +2072,7 @@ try {
     successfulWorkerEnd,
   ].join("\n"));
   chmodSync(notePi, 0o755);
-  assert.deepEqual(await runJob(join(noteOnly.jobDir, "manifest.json"), { piBin: notePi, timeoutMs: 5_000 }), { status: "ready" });
+  assert.deepEqual(await runJob(join(noteOnly.jobDir, "manifest.json"), { piBin: notePi, timeoutMs: 5_000 }), { status: "applied" });
   assert.equal(existsSync(join(noteOnly.jobDir, "prompt-extract")), false);
   const noteConsolidatePrompt = readFileSync(join(noteOnly.jobDir, "prompt-consolidate"), "utf8");
   assert.match(noteConsolidatePrompt, /2 finding\(s\) marked note are unverified leads, not evidence\./);
@@ -2058,9 +2083,8 @@ try {
   assert.deepEqual(noteFindings.map((finding) => [finding.id, finding.source, finding.sessionId]), [["f1", "note", "s-local"], ["f2", "note", "s-global"]]);
   assert.deepEqual(noteFindings[0].evidence, []);
   assert.equal(noteFindings[0].noteId, localNote.id);
-  assert.equal(git(concurrentMemory, "diff", "--name-only", "master..dream/note-only"), "notes.md");
-  git(concurrentMemory, "merge", "--ff-only", "dream/note-only");
-  dreamTest.reconcileJobs(noteHome);
+  assert.equal(git(concurrentMemory, "diff", "--name-only", noteOnly.base.baseCommit, "HEAD"), "notes.md");
+  assert.throws(() => git(concurrentMemory, "rev-parse", "--verify", "refs/heads/dream/note-only"));
   assert.equal(readState(noteOnly.jobDir).status, "applied");
   assert.deepEqual(readdirSync(join(noteHome, "inbox")).sort(), ["bad-kind.json", "broken.json", `${otherNote.id}.json`].sort());
 
@@ -2176,18 +2200,18 @@ try {
     assert.match(checkConfirmation, /New sessions and pending notes will not be processed/);
     const id = readdirSync(join(checkHome, "jobs")).find((name) => name !== "history")!;
     const dir = join(checkHome, "jobs", id);
-    const ready = await waitForJob(dir);
-    assert.equal(ready.status, "ready", ready.error);
+    const applied = await waitForJob(dir);
+    assert.equal(applied.status, "applied", applied.error);
     const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
     assert.equal(manifest.orchestratorThinking, "medium");
     assert.deepEqual(manifest.reviewPaths, ["target.md", "unbacked.md"]);
     assert.deepEqual(manifest.sessionIds, []);
     assert.deepEqual(manifest.noteIds, []);
     assert.deepEqual(manifest.transcripts, []);
-    assert.equal(git(checkMemory, "rev-parse", "HEAD"), historyCommit);
-    assert.equal(git(checkMemory, "diff", "--name-only", `master..dream/${id}`), "target.md");
-    assert.match(git(checkMemory, "show", `dream/${id}:target.md`), /9090/);
-    assert.match(readFileSync(join(checkMemory, "target.md"), "utf8"), /8080/);
+    assert.equal(git(checkMemory, "rev-parse", "HEAD"), applied.publishedCommit);
+    assert.equal(git(checkMemory, "diff", "--name-only", historyCommit, applied.publishedCommit!), "target.md");
+    assert.throws(() => git(checkMemory, "rev-parse", "--verify", `refs/heads/dream/${id}`));
+    assert.match(readFileSync(join(checkMemory, "target.md"), "utf8"), /9090/);
     const checkFindings = readFileSync(join(dir, "findings.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(checkFindings.length, 1);
     assert.equal(checkFindings[0].evidence[0].role, "toolResult");
@@ -2203,22 +2227,10 @@ try {
     await commands.get("dream-review")!.handler(id, commandContext);
     assert.match(readFileSync(join(dir, "diff.md"), "utf8"), /corrected the port/);
     assert.match(readFileSync(join(dir, "diff.md"), "utf8"), /## Selected files/);
-    // Publication retry reuses the completed consolidation and its added findings.
-    writeFileSync(join(dir, "state.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "state.json"), "utf8")), status: "failed" }));
-    assert.deepEqual(await runJob(join(dir, "manifest.json"), { piBin: checkPi, resume: true }), { status: "ready" });
+    // An accepted job is idempotent and must not repeat its completed check.
+    assert.deepEqual(await runJob(join(dir, "manifest.json"), { piBin: checkPi, resume: true }), { status: "applied" });
     assert.equal(readFileSync(join(dir, "check-calls"), "utf8"), "consolidate\n");
     assert.equal(readFileSync(join(dir, "findings.jsonl"), "utf8").trim().split("\n").length, 1);
-    const checkCompletion = JSON.parse(readFileSync(join(dir, "workers", "consolidate", "result.json"), "utf8"));
-    const savedReview = readFileSync(checkCompletion.reviewPath, "utf8");
-    writeFileSync(checkCompletion.reviewPath, savedReview + " ");
-    writeFileSync(join(dir, "state.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "state.json"), "utf8")), status: "failed" }));
-    const changedReview = await runJob(join(dir, "manifest.json"), { piBin: checkPi, resume: true });
-    assert.equal(changedReview.status, "failed");
-    assert.match(changedReview.error, /review completion record changed/);
-    assert.equal(readFileSync(join(dir, "check-calls"), "utf8"), "consolidate\n");
-    writeFileSync(checkCompletion.reviewPath, savedReview);
-    assert.equal((await runJob(join(dir, "manifest.json"), { piBin: checkPi, resume: true })).status, "ready");
-    await commands.get("dream-apply")!.handler(id, commandContext);
     assert.match(readFileSync(join(checkMemory, "target.md"), "utf8"), /9090/);
     assert.deepEqual(dreamTest.loadProcessedSessions(join(checkHome, "state.json")), ["historical"]);
     assert.equal(existsSync(join(checkHome, "inbox", `${checkNote.id}.json`)), true);
@@ -2250,8 +2262,9 @@ try {
     await commands.get("dream-check")!.handler("  --all  ", { ...modelContext, ...commandContext });
     const allId = readdirSync(join(checkHome, "jobs")).find((name) => !previousJobs.includes(name))!;
     const allDir = join(checkHome, "jobs", allId);
-    const allReady = await waitForJob(allDir);
-    assert.equal(allReady.status, "ready", allReady.error);
+    const failedAcceptance = await waitForJob(allDir);
+    assert.equal(failedAcceptance.status, "failed");
+    assert.match(failedAcceptance.error!, /local changes/);
     const allManifest = JSON.parse(readFileSync(join(allDir, "manifest.json"), "utf8"));
     assert.deepEqual(allManifest.reviewPaths, allPaths);
     await commands.get("dream-status")!.handler(allId, commandContext);
@@ -2265,6 +2278,10 @@ try {
     assert.equal(git(checkMemory, "diff", "--name-only", `master..dream/${allId}`), "");
     assert.deepEqual(dreamTest.loadProcessedSessions(join(checkHome, "state.json")), ["historical"]);
     assert.equal(existsSync(join(checkHome, "inbox", `${checkNote.id}.json`)), true);
+    // Failed acceptance retains the branch and saved review; a clean resume accepts it.
+    rmSync(join(checkMemory, "untracked.md"));
+    assert.deepEqual(await runJob(join(allDir, "manifest.json"), { piBin: checkPi, resume: true }), { status: "applied" });
+    assert.equal(readFileSync(join(allDir, "check-calls"), "utf8"), "consolidate\n");
     await commands.get("dream-review")!.handler(allId, commandContext);
     assert.match(readFileSync(join(allDir, "diff.md"), "utf8"), /nested\/Other note\.MD/);
 
@@ -2318,7 +2335,7 @@ export default function(pi) {
         }
         if (process.env.DREAM_TEST_STOP === "batch") {
           if (n === 2) calls = [["dream_source_batch", { requests: [{ action: "search", query: "exploratory" }, ...pending.map((passage) => ({ action: "search", query: passage.text.slice(0, 200) }))] }]];
-          if (n === 3) calls = [["dream_source_batch", { requests: pending.map((passage) => ({ action: "read", sessionId: "batch-session", entryId: passage.id })) }]];
+          if (n === 3) calls = [["dream_source_batch", { requests: [{ action: "list", sessionId: "batch-session" }, ...pending.map((passage) => ({ action: "read", sessionId: "batch-session", entryId: passage.id }))] }]];
           if (n === 4) calls = [["dream_finding_batch", { findings: pending.map((passage) => ({ sessionId: "batch-session", kind: "fact",
             subject: "batch evidence", statement: passage.text.slice(0, 1000), evidence: [{ entryId: passage.id, quote: passage.text.slice(0, 500) }] })) }]];
           if (n === 5) {
@@ -2375,7 +2392,7 @@ export default function(pi) {
       const alwaysStop = mode === "always";
       process.env.DREAM_TEST_STOP = mode;
       const id = `host-${mode}`;
-      const jobDir = join(tempRoot, id);
+      const jobDir = join(tempRoot, "host-home", "jobs", id);
       const candidateRoot = join(jobDir, "candidate");
       const base = dreamTest.createCandidateSnapshot(hostMemory, candidateRoot);
       const manifest = { version: 2, id, jobDir, candidateRoot, memoryRoot: hostMemory, base,
@@ -2393,7 +2410,7 @@ export default function(pi) {
       writeFileSync(join(jobDir, "manifest.json"), JSON.stringify(manifest));
       writeFileSync(join(jobDir, "state.json"), JSON.stringify({ id, status: "queued", completed: 0, total: 0 }));
       const result = await runJob(join(jobDir, "manifest.json"), { piBin: join(hostPackage, "dist/bundle/cli.js"), timeoutMs: 30_000 });
-      assert.equal(result.status, alwaysStop || mode === "partial" ? "failed" : "ready", result.error);
+      assert.equal(result.status, alwaysStop || mode === "partial" ? "failed" : "applied", result.error);
       const turns = readFileSync(join(jobDir, "host-turns"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
       assert.equal(new Set(turns.map((turn) => turn.pid)).size, 1, "continue in the same worker process");
       const progress = JSON.parse(readFileSync(join(jobDir, "review-progress.json"), "utf8"));
@@ -2404,7 +2421,11 @@ export default function(pi) {
       if (mode === "batch") {
         const results = events.filter((event) => event.type === "message_end" && event.message?.role === "toolResult");
         assert.ok(results.every((event) => !event.message.isError), JSON.stringify(results.filter((event) => event.message.isError)));
-        assert.equal(results.filter((event) => event.message.toolName === "dream_source_batch").length, 2);
+        const sourceBatches = results.filter((event) => event.message.toolName === "dream_source_batch");
+        assert.equal(sourceBatches.length, 2);
+        const listing = JSON.parse(sourceBatches[1].message.content[0].text)[0].result;
+        assert.equal(listing.totalEntries, progress.totalPassages + 21);
+        assert.equal(listing.nextOffset, null);
         assert.equal(results.filter((event) => event.message.toolName === "dream_finding_batch").length, 1);
         const { validateReviewReceipts } = await import("./review.mjs");
         const review = JSON.parse(readFileSync(join(jobDir, "review.json"), "utf8"));
@@ -2421,13 +2442,13 @@ export default function(pi) {
         const response = event.message.content[0].text;
         if (!JSON.parse(response).pending) assert.ok(response.length < 512);
       }
-      assert.equal(git(hostMemory, "rev-parse", "HEAD"), base.baseCommit);
+      if (alwaysStop || mode === "partial") assert.equal(git(hostMemory, "rev-parse", "HEAD"), base.baseCommit);
       if (mode === "partial") {
         assert.equal(progress.reviewedPassages, 1);
         assert.throws(() => git(hostMemory, "rev-parse", `refs/heads/dream/${id}`));
         process.env.DREAM_TEST_STOP = "once";
         const resumed = await runJob(join(jobDir, "manifest.json"), { piBin: join(hostPackage, "dist/bundle/cli.js"), timeoutMs: 30_000, resume: true });
-        assert.equal(resumed.status, "ready", resumed.error);
+        assert.equal(resumed.status, "applied", resumed.error);
         const resumedTurns = readFileSync(join(jobDir, "host-turns"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
         assert.equal(new Set(resumedTurns.map((turn) => turn.pid)).size, 2);
         const completion = JSON.parse(readFileSync(join(jobDir, "workers", "consolidate", "result.json"), "utf8"));
@@ -2437,13 +2458,15 @@ export default function(pi) {
         assert.equal(JSON.parse(firstStatus.message.content[0].text).reviewedPassages, 1);
         assert.equal(JSON.parse(firstStatus.message.content[0].text).pending.some((passage) => passage.id === "p1"), false);
         assert.equal(JSON.parse(readFileSync(join(jobDir, "review-progress.json"), "utf8")).complete, true);
-        assert.equal(git(hostMemory, "rev-parse", "HEAD"), base.baseCommit);
+        assert.equal(git(hostMemory, "diff", "--name-only", base.baseCommit, "HEAD"), "");
+        assert.throws(() => git(hostMemory, "rev-parse", "--verify", `refs/heads/dream/${id}`));
       } else if (alwaysStop) {
         assert.match(result.error, /combined review is incomplete/);
         assert.throws(() => git(hostMemory, "rev-parse", `refs/heads/dream/${id}`));
       } else {
         assert.equal(JSON.parse(readFileSync(join(jobDir, "review-progress.json"), "utf8")).complete, true);
-        assert.equal(git(hostMemory, "diff", "--name-only", `master..dream/${id}`), "");
+        assert.equal(git(hostMemory, "diff", "--name-only", base.baseCommit, "HEAD"), "");
+        assert.throws(() => git(hostMemory, "rev-parse", "--verify", `refs/heads/dream/${id}`));
       }
     }
   } finally {

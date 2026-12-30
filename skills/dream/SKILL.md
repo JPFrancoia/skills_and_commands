@@ -1,6 +1,6 @@
 ---
 name: dream
-description: Consolidate past sessions and pending notes into shared Dream memory, or review, apply, check, and discard memory batches. Use when the user asks to dream, consolidate memory, review or apply a dream batch, or see dream status. Do not use it to record a single note.
+description: Consolidate past sessions and pending notes into shared Dream memory with automatic acceptance, or audit, check, resume, and discard memory batches. Use when the user asks to dream, consolidate memory, review or accept a dream batch, or see dream status. Do not use it to record a single note.
 ---
 
 # Dream
@@ -13,29 +13,30 @@ Run each command from the project folder. Batches cover that project. Add `--all
 
 ## Rules
 
-- `start`, `check`, `apply`, `discard`, and `resume` need confirmation. Without `--yes` they only print what they would do.
-- Show the user that summary, including the models and session count. Add `--yes` only after the user agrees to that action. A request to start a batch does not authorize `apply`.
-- Never edit accepted memory files or merge a `dream/` branch yourself.
-- If a command reports an error, show it. Do not remove locks or job files.
+- `start`, `check`, `discard`, and `resume` need confirmation. Without `--yes` they only print what they would do.
+- Show the user that summary, including the models and session count. For `start`, `check`, and `resume`, explain that approval authorizes paid model work, automatic changes to accepted memory, marking the batch's sessions processed, and consuming its batch notes. Checks do not take new sessions or pending notes. Add `--yes` only after the user agrees to that action. No separate apply approval follows.
+- Never edit accepted memory files or merge a `dream/` branch yourself. There is no public apply command.
+- Do not schedule automatic batches. Loading context, checking status, or reviewing a job does not authorize acceptance of old ready jobs.
+- If a command reports an error, show it. Do not remove locks or job files. Acceptance refuses dirty memory or a repository not checked out on `master`; do not bypass these checks.
 
 ## Run a batch
 
-1. Run `dream status` to see available sessions, pending notes, and earlier jobs. If a job is `ready`, offer to review it first.
-2. Run `dream start [--all] [count]`. The default count is 10 sessions. Show the summary and ask the user.
+1. Run `dream status` to see available sessions, pending notes, and earlier jobs. If a job is `ready`, explain that accepting it requires a confirmed `dream resume [job-id]`; review is optional.
+2. Run `dream start [--all] [count]`. The default count is 10 sessions. Show the summary and ask the user to approve paid work and automatic acceptance.
 3. After approval, run the same command with `--yes`. Report the job ID and stop. A batch can take from minutes to more than an hour. Do not poll it.
 
 Only finished sessions are included. A T3 Code thread is finished when it is settled, archived, or deleted. Other sessions are finished after 24 hours without a change. Notes from unfinished sessions are included. Show the user any line about sessions that are not ready.
 
-## Review and apply
+Successful jobs finish as `applied` after validation. If newer accepted memory conflicts, a conflict worker resolves it and immediately applies the validated result. It allows up to three attempts if `master` keeps moving. Acceptance runs under the shared state lock; model work runs outside it. The temporary branch is deleted after acceptance, but candidates, logs, findings, and evidence remain available.
 
-1. Run `dream review [job-id]`. Read the review file that it names.
-2. Tell the user what changes in each memory file and which evidence supports it. Point out weak evidence, lost content, and wrong scopes.
-3. Run `dream apply [job-id]` only after the user approves. Then run it again with `--yes`.
-4. If the command says that a worker resolves a merge, review the job again when it is ready.
+## Optional audit
 
-Use `dream discard [job-id]` to reject a batch. Its notes stay in the inbox.
+1. Run `dream review [job-id]`. Read the review file that it names. It works for applied jobs using the recorded commit, even after branch deletion.
+2. Tell the user what changed in each memory file and which evidence supports it. Point out weak evidence, lost content, and wrong scopes. Semantic checks are not perfect, so an optional human audit is recommended.
+
+Review is an after-the-fact audit, not an acceptance gate. Use `dream discard [job-id]` to reject an unaccepted batch; its notes stay in the inbox. Discard refuses queued, running, and applied jobs and cannot undo acceptance.
 
 ## Other commands
 
-- `dream check <file.md>` or `dream check --all`: check accepted memory against retained evidence.
-- `dream resume [job-id]`: continue a failed job.
+- `dream check <file.md>` or `dream check --all`: check accepted memory against retained evidence, then automatically accept validated corrections after confirmation.
+- `dream resume [job-id]`: continue a failed job or accept an old ready job after confirmation. A failed apply retries acceptance without rerunning valid completed extraction or consolidation. Fix the reported safety issue before retrying; do not remove recovery artifacts.

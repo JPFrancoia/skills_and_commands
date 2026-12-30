@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  buildSource, contentText, createSourceLoader, loadSources, parseTranscript, readSource, sourceBatch,
+  buildSource, contentText, createSourceLoader, loadSources, listSourceEntries, parseTranscript, readSource, sourceBatch,
   searchSources, sourcesHash, validateEvidence,
 } from "./sources.mjs";
 
@@ -210,8 +210,70 @@ test("batch errors keep valid neighbors and reject invalid batch sizes", () => {
   assert.match(results[0].error, /not available/);
   assert.equal(results[1].result.text, "Use short replies.");
   assert.match(results[2].error, /search query/);
-  assert.match(results[3].error, /search or read/);
+  assert.match(results[3].error, /search, read, or list/);
   for (const requests of [[], null, Array(9).fill({ action: "search", query: "port" })]) {
     assert.throws(() => sourceBatch(data, requests), /one to 8/);
   }
+});
+
+
+test("page a large entry index in source order without dropping entries", () => {
+  const entries = Array.from({ length: 14_176 }, (_, n) => ({
+    entryId: `entry-${n}`, role: n % 2 ? "assistant" : "user", timestamp,
+    text: `topic ${n} ${"😀".repeat(200)}`,
+  }));
+  const data = { sessions: [{ sessionId: "large", entries, limited: true }] };
+  const ids = [];
+  let offset = 0;
+  do {
+    const page = listSourceEntries(data, { sessionId: "large", offset });
+    assert.equal(page.offset, offset);
+    assert.equal(page.totalEntries, entries.length);
+    assert.equal(page.limited, true);
+    assert.ok(page.entries.length <= 100);
+    for (const item of page.entries) {
+      const original = entries[ids.length];
+      assert.equal(item.entryId, original.entryId);
+      assert.equal(item.role, original.role);
+      assert.equal(item.timestamp, timestamp);
+      assert.equal(item.totalCharacters, original.text.length);
+      assert.equal(Array.from(item.preview).length, 80);
+      assert.ok(original.text.startsWith(item.preview));
+      assert.doesNotMatch(item.preview, /�/);
+      ids.push(item.entryId);
+    }
+    offset = page.nextOffset;
+  } while (offset !== null);
+  assert.deepEqual(ids, entries.map((entry) => entry.entryId));
+  assert.deepEqual(listSourceEntries(data, { sessionId: "large", offset: entries.length }).entries, []);
+  assert.deepEqual(listSourceEntries({ sessions: [{ sessionId: "empty", entries: [] }] }, { sessionId: "empty" }), {
+    sessionId: "empty", offset: 0, totalEntries: 0, entries: [], nextOffset: null, limited: false,
+  });
+  for (const input of [
+    { sessionId: "outside" }, { sessionId: "large", offset: -1 }, { sessionId: "large", offset: 1.5 },
+    { sessionId: "large", offset: entries.length + 1 }, { sessionId: "large", offset: Infinity },
+  ]) assert.throws(() => listSourceEntries(data, input));
+});
+
+test("batch listing keeps its preview budget, pagination, and valid neighbors", () => {
+  const data = { sessions: [{ sessionId: "s", entries: Array.from({ length: 201 }, (_, n) => ({
+    entryId: String(n), role: "user", text: "x".repeat(100),
+  })) }] };
+  const requests = [0, 100, 200].map((offset) => ({ action: "list", sessionId: "s", offset }));
+  const results = sourceBatch(data, requests);
+  assert.deepEqual(results[0].result, listSourceEntries(data, requests[0]));
+  assert.equal(results[0].result.nextOffset, 100);
+  assert.equal(results[1].result.nextOffset, 200);
+  assert.deepEqual(results[2], { index: 2, deferred: true });
+  const tail = sourceBatch(data, [requests[2]])[0].result;
+  assert.equal(tail.nextOffset, null);
+  assert.deepEqual(tail.entries.map((entry) => entry.entryId), ["200"]);
+  const mixed = sourceBatch(data, [
+    { action: "list", sessionId: "missing" }, requests[0],
+    { action: "search", query: "xx" }, { action: "read", sessionId: "s", entryId: "0" },
+  ]);
+  assert.match(mixed[0].error, /not available/);
+  assert.equal(mixed[1].result.entries.length, 100);
+  assert.equal(mixed[2].result.matches.length, 20);
+  assert.equal(mixed[3].result.text, "x".repeat(100));
 });

@@ -20,7 +20,7 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DESCRIPTION_LIMIT, commitCandidate, createSnapshot, frontMatter, git, memoryFiles, mergeMaster,
-  publishJob, reviewRef, withLock, writeJson,
+  acceptJob, publishJob, reviewRef, withLock, writeJson,
 } from "./store.mjs";
 
 import { loadSources, parseTranscript, sourcesHash, validateEvidence } from "./sources.mjs";
@@ -29,7 +29,7 @@ import { createReview, validateReview, validateReviewState, validateReviewReceip
 const DEFAULT_CONCURRENCY = 10;
 const MAX_WORKER_ERROR_LENGTH = 2_000;
 const LARGE_FILE_BYTES = 20_000;
-const SOURCE_TOOLS = "dream_source_search,dream_source_read,dream_source_batch";
+const SOURCE_TOOLS = "dream_source_search,dream_source_read,dream_source_list,dream_source_batch";
 const EXTRACT_TOOLS = `dream_memory_list,dream_memory_read,dream_finding,dream_finding_batch,${SOURCE_TOOLS}`;
 const CONSOLIDATE_TOOLS = `dream_memory_list,dream_memory_read,dream_memory_edit,dream_finding,dream_finding_batch,${SOURCE_TOOLS}`;
 const MERGE_TOOLS = `dream_memory_list,dream_memory_read,dream_memory_edit,${SOURCE_TOOLS}`;
@@ -89,14 +89,28 @@ function extractPrompt(transcript) {
   ].join("\n");
 }
 
-function boundedExtractPrompt(transcript, entries) {
+function boundedExtractPrompt(transcript, entries, sessionId) {
   const full = extractPrompt(transcript);
   if (Buffer.byteLength(full) <= EXTRACT_PROMPT_BYTES) return full;
   const notice = "[Omitted transcript text. This index contains previews only. Read omitted text and surrounding entries with dream_source_read or dream_source_batch before conclusions.]\n";
   const headers = entries.map((entry) => `## entry ${entry.entryId} | ${entry.role}\n`);
   const base = extractPrompt(notice + headers.map((header) => header + "\n").join(""));
-  if (Buffer.byteLength(base) > EXTRACT_PROMPT_BYTES || !entries.length) {
-    throw new Error("The transcript entry index exceeds the extraction input limit. Keep the source snapshot for manual review.");
+  if (!entries.length) {
+    throw new Error("The oversized transcript has no source entries. Keep the source snapshot for manual review.");
+  }
+  if (Buffer.byteLength(base) > EXTRACT_PROMPT_BYTES) {
+    if (!sessionId) throw new Error("The oversized transcript index needs a source session ID.");
+    const paged = extractPrompt([
+      "[Omitted transcript text. The entry index is too large for this prompt.]",
+      `Source sessionId: ${JSON.stringify(sessionId)}. Total entries: ${entries.length}.`,
+      "Call dream_source_list with this sessionId and offset 0. Page the entire index using nextOffset until it is null; do not skip later pages.",
+      "Each page contains entry IDs, roles, timestamps, and short previews, not full evidence.",
+      "Use dream_source_batch with action list to batch independent index pages (up to 100 entries per page).",
+      "Read relevant entries and surrounding context with dream_source_read or dream_source_batch before recording findings.",
+      "Use source searches to follow topics and later corrections. Do not conclude that the session has no durable value from the first page alone.",
+    ].join("\n"));
+    if (Buffer.byteLength(paged) > EXTRACT_PROMPT_BYTES) throw new Error("The source session ID exceeds the extraction input limit.");
+    return paged;
   }
   const perEntry = Math.floor((EXTRACT_PROMPT_BYTES - Buffer.byteLength(base)) / entries.length);
   const previews = entries.map((entry, index) => {
@@ -285,7 +299,7 @@ function sourceSummary(manifest) {
 function prepareSources(manifest) {
   const path = join(manifest.jobDir, "sources.json");
   if (!manifest.sourcesHash) {
-    writeJson(path, { version: 1, sessions: manifest.transcripts.map((transcript) => ({
+    writeJson(path, { version: 1, sessions: (manifest.transcripts ?? []).map((transcript) => ({
       sessionId: transcript.sessionId, createdAt: transcript.createdAt, limited: true,
       entries: parseTranscript(readFileSync(transcript.path, "utf8")),
     })), warnings: ["Legacy sources contain shortened exports. Missing text cannot be recovered here."] });
@@ -665,7 +679,7 @@ async function extractSession(manifest, transcript, dir, options) {
     result = await runWorkerProcess({ ...options, manifest, phase: "extract", label: `session=${transcript.sessionId}`,
       tools: EXTRACT_TOOLS, workerDir: attemptDir,
       prompt: boundedExtractPrompt(readFileSync(transcript.path, "utf8"),
-        loadSources(join(manifest.jobDir, "sources.json"), manifest.sourcesHash).sessions.find((source) => source.sessionId === transcript.sessionId)?.entries ?? []),
+        loadSources(join(manifest.jobDir, "sources.json"), manifest.sourcesHash).sessions.find((source) => source.sessionId === transcript.sessionId)?.entries ?? [], transcript.sessionId),
       env: { PI_DREAM_SESSION_ID: transcript.sessionId, PI_DREAM_TRANSCRIPT: transcript.path,
         PI_DREAM_FINDINGS: join(attemptDir, "findings.jsonl") },
     });
@@ -959,26 +973,50 @@ async function mergeBranch(manifest, options) {
   const dir = join(manifest.jobDir, "workers", "merge");
   const findingsPath = join(manifest.jobDir, "findings.jsonl");
   mkdirSync(dir, { recursive: true });
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const result = mergeMaster(root, manifest.id);
-    if (result.status !== "conflict") return;
-    const attemptDir = mkdtempSync(join(dir, "attempt-"));
-    const candidateRoot = join(attemptDir, "candidate");
-    const base = createSnapshot(root, candidateRoot, result.tree);
-    const worker = await runWorkerProcess({ ...options, manifest: { ...manifest, candidateRoot },
-      phase: "merge", label: "phase=merge", tools: MERGE_TOOLS, workerDir: attemptDir,
-      prompt: mergePrompt(result.conflicts, readLines(findingsPath)),
-      env: { PI_DREAM_JOB_DIR: attemptDir, PI_DREAM_FINDINGS: findingsPath, PI_DREAM_CWD: manifest.cwd ?? "" },
-    });
-    appendWorkerSummary(manifest, "merge", worker, attemptDir);
-    if (!worker.ok) throw new Error(worker.error);
-    rejectConflictMarkers(candidateRoot);
-    requireSelectedEdits(manifest, candidateRoot, base.files);
-    const commit = commitCandidate(root, attemptDir, candidateRoot, base, [result.master, result.tip],
-      `Merge master into dream/${manifest.id}`);
+  const home = manifest.dataDir ?? dirname(dirname(manifest.jobDir));
+  const result = await withLock(join(home, ".state-lock"), () => mergeMaster(root, manifest.id));
+  if (result.status !== "conflict") return;
+  prepareSources(manifest);
+  const attemptDir = mkdtempSync(join(dir, "attempt-"));
+  const candidateRoot = join(attemptDir, "candidate");
+  const base = createSnapshot(root, candidateRoot, result.tree);
+  const worker = await runWorkerProcess({ ...options, manifest: { ...manifest, candidateRoot },
+    phase: "merge", label: "phase=merge", tools: MERGE_TOOLS, workerDir: attemptDir,
+    prompt: mergePrompt(result.conflicts, readLines(findingsPath)),
+    env: { PI_DREAM_JOB_DIR: attemptDir, PI_DREAM_FINDINGS: findingsPath, PI_DREAM_CWD: manifest.cwd ?? "" },
+  });
+  appendWorkerSummary(manifest, "merge", worker, attemptDir);
+  if (!worker.ok) throw new Error(worker.error);
+  rejectConflictMarkers(candidateRoot);
+  requireSelectedEdits(manifest, candidateRoot, base.files);
+  const commit = commitCandidate(root, attemptDir, candidateRoot, base, [result.master, result.tip],
+    `Merge master into dream/${manifest.id}`);
+  await withLock(join(home, ".state-lock"), () => {
     git(root, ["update-ref", reviewRef(manifest.id), commit, result.tip]);
+  });
+}
+
+// Keep the shared lock only for Git/state updates, never for a model request.
+async function applyCompletedJob(manifest, options) {
+  const home = manifest.dataDir ?? dirname(dirname(manifest.jobDir));
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    updateState(manifest.jobDir, { status: "running", phase: "apply", runnerPid: process.pid, error: undefined });
+    const result = await withLock(join(home, ".state-lock"), () => acceptJob(manifest, home));
+    if (result.status === "applied") {
+      updateState(manifest.jobDir, { phase: undefined, runnerPid: undefined, error: undefined });
+      return result;
+    }
+    updateState(manifest.jobDir, { phase: "merge" });
+    await mergeBranch(manifest, options);
   }
-  throw new Error("master moved three times during merge. Run /dream-apply again.");
+  // Allow acceptance of the last resolved tree without a fourth model request.
+  updateState(manifest.jobDir, { phase: "apply" });
+  const result = await withLock(join(home, ".state-lock"), () => acceptJob(manifest, home));
+  if (result.status !== "applied") {
+    throw new Error("master kept moving during automatic apply. Run /dream-resume to retry.");
+  }
+  updateState(manifest.jobDir, { phase: undefined, runnerPid: undefined, error: undefined });
+  return result;
 }
 
 export const __test__ = { workerArgs, consolidatePrompt, extractPrompt, boundedExtractPrompt, groupFindings, mergePrompt, rejectConflictMarkers, runPool, runWorkerProcess, validatePartialAttempt };
@@ -987,12 +1025,13 @@ export async function runJob(manifestPath, options = {}) {
   const manifest = readJson(manifestPath);
   return withLock(join(manifest.jobDir, ".runner-lock"), async () => {
     const previous = readJson(join(manifest.jobDir, "state.json"));
-    const merging = options.merge || previous.phase === "merge";
-    if (previous.status === "ready" && !merging) return { status: "ready" };
-    if (["applied", "discarded"].includes(previous.status)) {
+    const applying = ["merge", "apply"].includes(previous.phase) || previous.status === "ready";
+    if (previous.status === "applied") return { status: "applied" };
+    if (previous.status === "discarded") {
       return { status: "failed", error: `The job is ${previous.status} and cannot resume.` };
     }
-    try { prepareSources(manifest); } catch (error) {
+    if (options.merge) return { status: "failed", error: "The obsolete merge mode is unsupported. Use /dream-resume." };
+    try { if (!applying || manifest.version === 2) prepareSources(manifest); } catch (error) {
       updateState(manifest.jobDir, { status: "failed", runnerPid: undefined, error: error.message });
       return { status: "failed", error: error.message };
     }
@@ -1000,14 +1039,13 @@ export async function runJob(manifestPath, options = {}) {
       timeoutMs: options.timeoutMs ?? 30 * 60 * 1000 };
     const consolidateOptions = { ...workerOptions,
       timeoutMs: options.consolidateTimeoutMs ?? options.timeoutMs ?? 60 * 60 * 1000 };
-    if (merging) {
+    if (applying) {
       try {
-        updateState(manifest.jobDir, { status: "running", phase: "merge", runnerPid: process.pid, error: undefined });
-        await mergeBranch(manifest, consolidateOptions);
-        const commit = git(manifest.memoryRoot, ["rev-parse", reviewRef(manifest.id)]);
-        updateState(manifest.jobDir, { status: "ready", phase: undefined, runnerPid: undefined, error: undefined,
-          publishedCommit: commit, branch: `dream/${manifest.id}` });
-        return { status: "ready" };
+        if (!previous.publishedCommit) {
+          if (previous.status !== "ready") throw new Error("Only a validated, published Dream result can be accepted.");
+          await withLock(join(manifest.dataDir ?? dirname(dirname(manifest.jobDir)), ".state-lock"), () => publishJob(manifest));
+        }
+        return await applyCompletedJob(manifest, consolidateOptions);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         updateState(manifest.jobDir, { status: "failed", runnerPid: undefined, error: message });
@@ -1070,10 +1108,10 @@ export async function runJob(manifestPath, options = {}) {
         publishJob({ ...manifest, candidateRoot });
       });
       updateState(manifest.jobDir, {
-        status: "ready", phase: undefined, completed: manifest.transcripts.length,
-        runningSessionIds: [], currentSessionId: undefined, runnerPid: undefined, error: undefined,
+        completed: manifest.transcripts.length,
+        runningSessionIds: [], currentSessionId: undefined, error: undefined,
       });
-      return { status: "ready" };
+      return await applyCompletedJob(manifest, consolidateOptions);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       updateState(manifest.jobDir, { status: "failed", runnerPid: undefined, runningSessionIds: [], error: message });
@@ -1085,13 +1123,13 @@ export async function runJob(manifestPath, options = {}) {
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const manifestPath = process.argv[2];
-  if (!manifestPath) {
-    process.stderr.write("Usage: node runner.mjs <manifest.json> [--resume|--merge]\n");
+  if (!manifestPath || process.argv.slice(3).some((arg) => arg !== "--resume")) {
+    process.stderr.write("Usage: node runner.mjs <manifest.json> [--resume]\n");
     process.exitCode = 2;
   } else {
     const result = await runJob(manifestPath, {
-      resume: process.argv.includes("--resume"), merge: process.argv.includes("--merge"),
+      resume: process.argv.includes("--resume"),
     });
-    if (result.status !== "ready") process.exitCode = 1;
+    if (result.status !== "applied") process.exitCode = 1;
   }
 }

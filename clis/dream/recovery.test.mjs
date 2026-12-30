@@ -20,7 +20,7 @@ function fixture(t, body, sessions = ["one"]) {
   writeFileSync(join(memoryRoot, "README.md"), "---\ndescription: Test memory.\n---\n\nBase.\n");
   git(memoryRoot, ["add", "."]);
   git(memoryRoot, ["-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "Base"]);
-  const jobDir = join(root, "job");
+  const jobDir = join(root, "jobs", "job");
   const candidateRoot = join(jobDir, "candidate");
   const base = createSnapshot(memoryRoot, candidateRoot);
   const transcripts = sessions.map((sessionId) => {
@@ -34,7 +34,7 @@ function fixture(t, body, sessions = ["one"]) {
   writeJson(manifestPath, manifest);
   writeJson(join(jobDir, "state.json"), { id: "job", status: "queued", completed: 0, total: sessions.length });
   const piBin = join(root, "worker.mjs");
-  writeFileSync(piBin, `#!/usr/bin/env node\nimport {readFileSync,writeFileSync,appendFileSync,existsSync} from "node:fs";\nimport {join} from "node:path";\nreadFileSync(0);\nconst job=process.env.PI_DREAM_PARENT_JOB_DIR;\nconst phase=process.env.PI_DREAM_PHASE;\nconst id=process.env.PI_DREAM_SESSION_ID;\nappendFileSync(join(job,"calls"),JSON.stringify({phase,id,pid:process.pid})+"\\n");\n${body}\n${success}\n`);
+  writeFileSync(piBin, `#!/usr/bin/env node\nimport {readFileSync,writeFileSync,appendFileSync,existsSync} from "node:fs";\nimport {join} from "node:path";\nconst prompt=readFileSync(0,"utf8");\nconst job=process.env.PI_DREAM_PARENT_JOB_DIR;\nconst phase=process.env.PI_DREAM_PHASE;\nconst id=process.env.PI_DREAM_SESSION_ID;\nappendFileSync(join(job,"calls"),JSON.stringify({phase,id,pid:process.pid})+"\\n");\n${body}\n${success}\n`);
   chmodSync(piBin, 0o755);
   return { ...manifest, manifestPath, piBin,
     run: (extra = {}) => runJob(manifestPath, { ...options, piBin, ...extra }),
@@ -77,7 +77,7 @@ test("useful argument output can exceed the inactivity interval", async (t) => {
     }
     emit("toolcall_end",{contentIndex:0});
   }`);
-  assert.equal((await f.run()).status, "ready");
+  assert.equal((await f.run()).status, "applied");
   assert.equal(f.calls().filter(c=>c.phase==="consolidate").length, 1);
 });
 
@@ -117,7 +117,7 @@ test("route worker and orchestrator models and keep legacy defaults", async (t) 
       appendFileSync(join(job,"models"),JSON.stringify({phase,model:args[args.indexOf("--model")+1],thinking:args[args.indexOf("--thinking")+1]})+"\\n");
     `);
     writeJson(f.manifestPath, { ...JSON.parse(readFileSync(f.manifestPath)), orchestratorModel, orchestratorThinking });
-    assert.equal((await f.run()).status, "ready");
+    assert.equal((await f.run()).status, "applied");
     assert.deepEqual(readFileSync(join(f.jobDir, "models"), "utf8").trim().split("\n").map(JSON.parse), [
       { phase: "extract", model: "test/model", thinking: "high" },
       { phase: "consolidate", model: orchestratorModel ?? "test/model", thinking: orchestratorThinking ?? "high" },
@@ -129,12 +129,12 @@ test("keep only successful attempt findings", async (t) => {
   const f = fixture(t, `if(phase==="extract") { ${recordFinding}
     const flag=join(job,"retry-once"); if(!existsSync(flag)){writeFileSync(flag,"");console.error("503 Service Unavailable");process.exit(1);}
   }`);
-  assert.equal((await f.run()).status, "ready");
+  assert.equal((await f.run()).status, "applied");
   const lines = readFileSync(join(f.jobDir, "findings.jsonl"), "utf8").trim().split("\n");
   assert.equal(lines.length, 1);
   assert.equal(f.calls().filter((c) => c.phase === "extract").length, 2);
   assert.equal(readdirSync(f.worker()).filter((p) => p.startsWith("attempt-")).length, 2);
-  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.base.baseCommit);
+  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.state().publishedCommit);
 });
 
 test("resume skips successful empty sessions and keeps the original base", async (t) => {
@@ -142,13 +142,13 @@ test("resume skips successful empty sessions and keeps the original base", async
   assert.equal((await f.run()).status, "failed");
   assert.equal(f.state().completed, 1);
   writeFileSync(join(f.jobDir, "recover"), "");
-  assert.equal((await f.run({ resume: true })).status, "ready");
+  assert.equal((await f.run({ resume: true })).status, "applied");
   assert.equal(f.calls().filter((c) => c.id === "one").length, 1);
   assert.equal(f.calls().filter((c) => c.id === "two").length, 2);
   const before = f.calls().length;
-  assert.equal((await f.run({ resume: true })).status, "ready");
+  assert.equal((await f.run({ resume: true })).status, "applied");
   assert.equal(f.calls().length, before);
-  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.base.baseCommit);
+  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.state().publishedCommit);
 });
 
 test("reject changed completed transcripts and corrupt findings", async (t) => {
@@ -172,7 +172,7 @@ test("recover legacy successful sessions, including zero findings", async (t) =>
   writeFileSync(join(f.worker(), "worker.log"), JSON.stringify({type:"agent_end",messages:[{role:"assistant",stopReason:"stop"}]})+"\n");
   writeFileSync(join(f.jobDir, "worker.log"), `\n## one\nstatus=completed\nlog=${join(f.worker(), "worker.log")}\nerror_log=${join(f.worker(), "worker.error.log")}\n`);
   writeJson(join(f.jobDir, "state.json"), { id: "job", status: "failed", completed: 1, total: 2 });
-  assert.equal((await f.run({ resume: true })).status, "ready");
+  assert.equal((await f.run({ resume: true })).status, "applied");
   assert.deepEqual(f.calls().map((c) => c.id), ["two"]);
   assert.equal(existsSync(join(f.worker(), "result.json")), true);
 });
@@ -201,10 +201,10 @@ test("isolate partial consolidation and resume without extraction", async (t) =>
   assert.equal(existsSync(join(f.candidateRoot, "proposal.md")), false);
   assert.equal(existsSync(join(f.jobDir, "writes.jsonl")), false);
   writeFileSync(join(f.jobDir, "recover"), "");
-  assert.equal((await f.run({ resume: true })).status, "ready");
+  assert.equal((await f.run({ resume: true })).status, "applied");
   assert.equal(f.calls().filter((c) => c.phase === "extract").length, 1);
   assert.equal(f.calls().filter((c) => c.phase === "consolidate").length, 2);
-  assert.match(git(f.memoryRoot, ["show", "dream/job:proposal.md"]), /Complete/);
+  assert.match(readFileSync(join(f.memoryRoot, "proposal.md"), "utf8"), /Complete/);
   assert.equal(readFileSync(join(f.jobDir, "writes.jsonl"), "utf8").trim().split("\n").length, 1);
 });
 
@@ -227,7 +227,7 @@ test("retry publication with recorded models and reject a changed orchestrator",
       assert.equal(f.calls().length, before);
     }
     writeJson(f.manifestPath, manifest);
-    assert.equal((await f.run({ resume: true })).status, "ready");
+    assert.equal((await f.run({ resume: true })).status, "applied");
     assert.equal(f.calls().length, before);
   }
 });
@@ -356,17 +356,17 @@ const completeReview = `
   writeFileSync(process.env.PI_DREAM_REVIEW_FILE,JSON.stringify(review));
 `;
 
-test("resume continues an incomplete combined check without changing accepted memory", async (t) => {
+test("resume completes and accepts an incomplete combined check", async (t) => {
   const f = fixture(t, `if(existsSync(join(job,"recover"))){${completeReview}}`, []);
   writeJson(f.manifestPath, { ...JSON.parse(readFileSync(f.manifestPath)), reviewPaths: ["README.md"] });
   assert.equal((await f.run()).status, "failed");
   assert.equal(existsSync(join(f.jobDir, "workers", "consolidate", "result.json")), false);
   assert.match(readFileSync(join(f.jobDir, "report.md"), "utf8"), /unchecked/);
   writeFileSync(join(f.jobDir, "recover"), "");
-  assert.equal((await f.run({ resume: true })).status, "ready");
+  assert.equal((await f.run({ resume: true })).status, "applied");
   assert.deepEqual(f.calls().map((call) => call.phase), ["consolidate", "consolidate"]);
-  assert.equal(git(f.memoryRoot, ["diff", "--name-only", "master..dream/job"]), "");
-  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.base.baseCommit);
+  assert.equal(git(f.memoryRoot, ["diff", "--name-only", f.base.baseCommit, "HEAD"]), "");
+  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.state().publishedCommit);
 });
 
 test("publication retries bind review coverage and reject legacy completion without coverage", async (t) => {
@@ -394,7 +394,7 @@ test("publication retries bind review coverage and reject legacy completion with
   assert.match(result.error, /no review coverage record/);
   assert.equal(f.calls().length, 1);
   writeJson(resultPath, completion);
-  assert.equal((await f.run({ resume: true })).status, "ready");
+  assert.equal((await f.run({ resume: true })).status, "applied");
   assert.equal(f.calls().length, 1);
   assert.equal(JSON.parse(readFileSync(join(f.jobDir, "review-progress.json"))).complete, true);
 });
@@ -413,8 +413,8 @@ test("resume retains outcomes from a failed combined attempt", async (t) => {
   assert.equal((await f.run()).status, "failed");
   writeFileSync(join(f.jobDir, "recover"), "");
   const result = await f.run({ resume: true });
-  assert.equal(result.status, "ready", result.error);
-  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.base.baseCommit);
+  assert.equal(result.status, "applied", result.error);
+  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.state().publishedCommit);
 });
 
 
@@ -483,10 +483,12 @@ test("timeout recovery retains findings, outcomes, receipts, edits, and the orig
   const master = git(f.memoryRoot, ["rev-parse", "HEAD"]);
   writeFileSync(join(f.jobDir, "recover"), "");
   const resumed = await f.run({ resume: true });
-  assert.equal(resumed.status, "ready", resumed.error);
+  assert.equal(resumed.status, "applied", resumed.error);
   assert.equal(JSON.parse(readFileSync(f.manifestPath)).base.baseCommit, f.base.baseCommit);
-  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), master);
-  assert.match(git(f.memoryRoot, ["show", "dream/job:README.md"]), /Use short replies/);
+  assert.notEqual(git(f.memoryRoot, ["rev-parse", "HEAD"]), master);
+  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.state().publishedCommit);
+  assert.match(readFileSync(join(f.memoryRoot, "new.md"), "utf8"), /New fact/);
+  assert.match(readFileSync(join(f.memoryRoot, "README.md"), "utf8"), /Use short replies/);
   assert.equal(readFileSync(join(f.jobDir, "writes.jsonl"), "utf8"), before["writes.jsonl"]);
   for (const [name, text] of Object.entries(before)) assert.equal(readFileSync(join(attempt, name), "utf8"), text);
 });
@@ -500,7 +502,7 @@ test("old attempts without input records or checkpoints recover through validati
   writeFileSync(writesPath, JSON.stringify({ ...write, path: "@README.md" }) + "\n");
   writeFileSync(join(f.jobDir, "recover"), "");
   const result = await f.run({ resume: true });
-  assert.equal(result.status, "ready", result.error);
+  assert.equal(result.status, "applied", result.error);
 });
 
 test("changed saved checkpoints stop resume before a worker starts", async (t) => {
@@ -545,7 +547,7 @@ test("legacy partial recovery rejects invalid evidence, receipts, edits, and pat
 });
 
 
-for (const [bytes, expected] of [[20_000, "ready"], [66_000, "failed"]]) {
+for (const [bytes, expected] of [[20_000, "applied"], [66_000, "failed"]]) {
   test(`finding batches keep a bounded argument limit at ${bytes} bytes`, async (t) => {
     const f = fixture(t, `
       if(phase==="extract"){${recordFinding}} else {
@@ -593,7 +595,7 @@ test("partial recovery preserves search closures and rejects invalid closure met
     }
     writeFileSync(join(f.jobDir, "recover"), "");
     const result = await f.run({ resume: true });
-    assert.equal(result.status, corrupt ? "failed" : "ready", result.error);
+    assert.equal(result.status, corrupt ? "failed" : "applied", result.error);
     if (corrupt) {
       assert.match(result.error, /search closure.*explanation/);
       assert.equal(f.calls().length, calls);
@@ -604,6 +606,43 @@ test("partial recovery preserves search closures and rejects invalid closure met
       assert.equal(review.outcomes.p1.reason, "Saved correction.");
       assert.match(readFileSync(join(f.jobDir, "report.md"), "utf8"), /Unused exploration/);
     }
-    assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.base.baseCommit);
+    assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), corrupt ? f.base.baseCommit : f.state().publishedCommit);
   }
+});
+
+
+test("resume a paginated extraction while preserving completed sessions and source hashes", async (t) => {
+  const { sourcesHash } = await import("./sources.mjs");
+  const f = fixture(t, `if(id==="two") {
+    if(Buffer.byteLength(prompt)>120000 || !prompt.includes('Source sessionId: "two". Total entries: 14176')) throw new Error("Invalid paged prompt");
+    const args=process.argv.slice(2);
+    if(!args[args.indexOf("--tools")+1].split(",").includes("dream_source_list")) throw new Error("Listing tool missing");
+    if(!existsSync(join(job,"recover"))){console.error("Model not found");process.exit(1);}
+  }`, ["one", "two"]);
+  const entries = Array.from({ length: 14_176 }, (_, n) => ({
+    entryId: `entry-${n}`, role: "user", text: `Message ${n}.`,
+  }));
+  const transcript = entries.map((entry) => `## entry ${entry.entryId} | ${entry.role}\n${entry.text}\n`).join("");
+  writeFileSync(f.transcripts[1].path, transcript);
+  const sources = JSON.stringify({ version: 1, sessions: [
+    { sessionId: "one", entries: [{ entryId: "user-1", role: "user", text: "Use short replies." }] },
+    { sessionId: "two", entries },
+  ] });
+  writeFileSync(join(f.jobDir, "sources.json"), sources);
+  const manifest = { ...JSON.parse(readFileSync(f.manifestPath)), sourcesHash: sourcesHash(sources) };
+  writeJson(f.manifestPath, manifest);
+  const failed = await f.run();
+  assert.equal(failed.status, "failed");
+  assert.match(failed.error, /Model not found/);
+  assert.equal(f.state().completed, 1);
+  const completion = readFileSync(join(f.worker(), "result.json"), "utf8");
+  writeFileSync(join(f.jobDir, "recover"), "");
+  const result = await f.run({ resume: true });
+  assert.equal(result.status, "applied", result.error);
+  assert.deepEqual(f.calls().map((call) => call.id), ["one", "two", "two"]);
+  assert.equal(readFileSync(join(f.worker(), "result.json"), "utf8"), completion);
+  assert.equal(readFileSync(join(f.jobDir, "sources.json"), "utf8"), sources);
+  assert.equal(readFileSync(f.transcripts[1].path, "utf8"), transcript);
+  assert.equal(JSON.parse(readFileSync(f.manifestPath)).sourcesHash, manifest.sourcesHash);
+  assert.equal(git(f.memoryRoot, ["rev-parse", "HEAD"]), f.state().publishedCommit);
 });

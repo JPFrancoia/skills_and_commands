@@ -14,7 +14,18 @@ test("bounded extraction preserves small prompts and indexes large sources", () 
   assert.ok(Buffer.byteLength(huge) <= 120_000);
   assert.ok(!huge.includes("�"));
   const many = Array.from({ length: 10000 }, (_, i) => ({ entryId: `id${i}`, role: "user", text: "x" }));
-  assert.throws(() => boundedExtractPrompt("x".repeat(130_000), many), /entry index exceeds/);
+  const paged = boundedExtractPrompt("x".repeat(130_000), many, "large-session");
+  assert.ok(Buffer.byteLength(paged) <= 120_000);
+  assert.match(paged, /Source sessionId: "large-session". Total entries: 10000/);
+  assert.match(paged, /dream_source_list/);
+  assert.match(paged, /Page the entire index/);
+  assert.match(paged, /action list/);
+  assert.doesNotMatch(paged, /## entry/);
+  assert.throws(() => boundedExtractPrompt("x".repeat(130_000), []), /no source entries/);
+  assert.throws(() => boundedExtractPrompt("x".repeat(130_000), many), /source session ID/);
+  assert.throws(() => boundedExtractPrompt("x".repeat(130_000), many, "s".repeat(120_000)), /session ID exceeds/);
+  const args = __test__.workerArgs({ model: "test", workerExtension: "test" });
+  assert.ok(args[args.indexOf("--tools") + 1].split(",").includes("dream_source_list"));
 });
 
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";

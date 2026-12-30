@@ -46,9 +46,14 @@ test("help, note and hook context work in an isolated package with Pi absent", (
     const help = f.run(args);
     assert.equal(help.status, 0, help.stderr);
     assert.match(help.stdout, /Usage: dream/);
+    assert.doesNotMatch(help.stdout, /^  apply\b/m);
     assert.match(help.stdout, /~\/\.local\/share\/dream/);
   }
   assert.equal(existsSync(f.home), false, "help must not initialize storage");
+  const removed = f.run(["apply", "--config", f.config, "--yes"]);
+  assert.equal(removed.status, 2, removed.stderr);
+  assert.match(removed.stderr, /Usage: dream/);
+  assert.equal(existsSync(f.home), false, "removed apply must not initialize storage");
   const note = f.run(["note", "--config", f.config, "--session", "session-1", "--kind", "preference", "--subject", "reply style"], "Use short replies.");
   assert.equal(note.status, 0, note.stderr);
   assert.match(note.stdout, /Note .* recorded/);

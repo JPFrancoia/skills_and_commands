@@ -3,6 +3,7 @@ import { closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs
 
 export const SOURCE_PAGE_LIMIT = 8_000;
 export const SOURCE_MATCH_LIMIT = 20;
+export const SOURCE_LIST_LIMIT = 100;
 export const SOURCE_BATCH_LIMIT = 8;
 export const SOURCE_BATCH_CHARACTERS = 16_000;
 
@@ -156,6 +157,25 @@ export function readSource(data, { sessionId, entryId, offset = 0, limit = SOURC
     limited: session.limited === true };
 }
 
+// Listing discovers every entry without requiring the full index in a prompt.
+export function listSourceEntries(data, { sessionId, offset = 0 }) {
+  integer(offset, 0, Number.MAX_SAFE_INTEGER, "offset");
+  const session = data.sessions.find((item) => item.sessionId === sessionId);
+  if (!session) throw new Error(`The source session ${sessionId} is not available in this job.`);
+  if (offset > session.entries.length) throw new Error("The offset exceeds the source entry count.");
+  const end = Math.min(session.entries.length, offset + SOURCE_LIST_LIMIT);
+  return { sessionId, offset, totalEntries: session.entries.length,
+    entries: session.entries.slice(offset, end).map((entry) => ({
+      entryId: entry.entryId, role: entry.role,
+      ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
+      totalCharacters: entry.text.length,
+      // Slice before splitting code points to avoid copying a large source entry.
+      preview: Array.from(entry.text.slice(0, 160)).slice(0, 80).join(""),
+    })),
+    nextOffset: end < session.entries.length ? end : null,
+    limited: session.limited === true };
+}
+
 export function searchSources(data, { query, sessionId, offset = 0 }) {
   if (typeof query !== "string" || !query.trim() || query.length > 200) throw new Error("Use a search query of 1 to 200 characters.");
   integer(offset, 0, Number.MAX_SAFE_INTEGER, "offset");
@@ -189,10 +209,12 @@ export function sourceBatch(data, requests) {
   let remaining = SOURCE_BATCH_CHARACTERS;
   return requests.map((input, index) => {
     try {
-      if (!["search", "read"].includes(input.action)) throw new Error("Use search or read for each source request.");
-      const result = input.action === "search" ? searchSources(data, input) : readSource(data, input);
+      if (!["search", "read", "list"].includes(input.action)) throw new Error("Use search, read, or list for each source request.");
+      const result = input.action === "search" ? searchSources(data, input)
+        : input.action === "list" ? listSourceEntries(data, input) : readSource(data, input);
       const size = input.action === "search"
-        ? result.matches.reduce((total, match) => total + match.excerpt.length, 0) : result.text.length;
+        ? result.matches.reduce((total, match) => total + match.excerpt.length, 0)
+        : input.action === "list" ? result.entries.reduce((total, entry) => total + entry.preview.length, 0) : result.text.length;
       if (size > remaining) return { index, deferred: true };
       remaining -= size;
       return { index, result };

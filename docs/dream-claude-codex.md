@@ -12,10 +12,15 @@ The core package in `clis/dream` owns the CLI, services, storage, session reader
 | --- | --- |
 | Read memory | A `SessionStart` hook runs `dream context`. The agent gets the memory index and pending notes for the project. |
 | Record notes | The hook text tells the agent when and how to run `dream note`. |
-| Consolidate | `dream start` creates a background batch. The `dream` skill guides the agent. |
-| Accept changes | `dream review` writes the review file. `dream apply` merges the job after you approve it. |
+| Consolidate | `dream start` creates a background batch that applies automatically after validation. The `dream` skill guides the agent. |
+| Check memory | `dream check` checks accepted files against retained evidence and applies validated corrections automatically. |
+| Audit changes | `dream review` writes an optional after-the-fact audit, including for applied jobs whose temporary branch was deleted. |
 
-Run `dream --help` to see all commands. Add `--config` to commands that use configuration, as described below. `start`, `check`, `apply`, `discard`, and `resume` need `--yes`. Without it, they print a summary and change nothing.
+Run `dream --help` to see all commands. Add `--config` to commands that use configuration, as described below. `start`, `check`, `discard`, and `resume` need `--yes`. Without it, they print a summary and change nothing. Approval for `start`, `check`, or `resume` authorizes paid model work and automatic acceptance: accepted-memory changes, marking the batch's sessions processed, and consuming its batch notes. Checks do not take new sessions or pending notes. There is no separate public apply command and no scheduled automatic start.
+
+Successful runners finish as `applied`. Acceptance refuses dirty memory or a repository not checked out on `master`. Concurrent changes are merged automatically; a conflict worker resolves conflicts and immediately applies the validated result, with up to three attempts if `master` keeps moving. Acceptance is serialized under the shared state lock; model work runs outside it. Candidate files, logs, and evidence remain available after acceptance, while the accepted temporary branch is deleted.
+
+Use confirmed `dream resume [job-id]` to retry failed acceptance without rerunning valid completed workers, or to accept an old `ready` job. Loading context, checking status, and reviewing a job do not apply old ready jobs. `dream review` uses the recorded commit after acceptance, so it does not need the deleted branch. Semantic checks are not perfect; an optional human audit is recommended. See [Automatic acceptance and optional review](pi-dream.md#automatic-acceptance-and-optional-review) for safety and recovery details.
 
 ## Configuration
 
@@ -166,6 +171,6 @@ If the hook cannot read memory, the session starts with a message that states th
 node --test clis/dream/harness.test.mjs
 ```
 
-The tests use temporary folders and no model. They cover the harness session formats, excluded text, worktree mapping, hook limits, the printed note command, explicit configuration, and the confirmation gate. One test runs a batch through start, review, and apply with a stand-in worker. It is skipped when `pi` is not on `PATH`.
+The tests use temporary folders and no model. They cover the harness session formats, excluded text, worktree mapping, hook limits, the printed note command, explicit configuration, and the confirmation gate. One test runs a batch through start, automatic acceptance, and optional review with a stand-in worker. It is skipped when `pi` is not on `PATH`.
 
 For all core Node suites, run `node --test clis/dream/*.test.mjs`. `cli.test.mjs` checks passive commands without Pi and environment aliases. The larger integration suite moved to `clis/dream/dream.test.ts`; Pi adapter suites remain in `extensions/pi-dream`. See [Validation](pi-dream.md#validation) for the TypeScript host-loader commands. These checks do not install packages, migrate live data, or make paid model calls.

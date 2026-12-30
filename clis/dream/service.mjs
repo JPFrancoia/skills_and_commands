@@ -28,7 +28,6 @@ import {
   reconcileJobs,
   availableSessions,
   scopeMatches,
-  mergeMaster,
   availableNotes,
   isAncestor,
   memoryTreeEntries,
@@ -40,6 +39,8 @@ import { buildMemoryIndex, buildNoteIndex } from "./context.mjs";
 import { finishedSessions, listHarnessSessions, readHarnessEntries } from "./harness-sessions.mjs";
 export { buildMemoryIndex, buildNoteIndex } from "./context.mjs";
 export { redactTranscript } from "./sources.mjs";
+export { applyReviewBranch } from "./store.mjs";
+import { applyReviewBranch } from "./store.mjs";
 
 /**
  * @typedef {{id: string, path: string, cwd: string, created: Date, modified: Date, harness?: string}} Session
@@ -197,18 +198,6 @@ function ensureReviewBranch(jobDir) {
   initializeMemoryStore(manifest.memoryRoot);
   publishJob(manifest);
   return readJob(jobDir, "state.json");
-}
-
-// Returns "applied", or "conflict" when a worker must resolve the merge first.
-export function applyReviewBranch(manifest) {
-  assertMaster(manifest.memoryRoot);
-  if (git(manifest.memoryRoot, ["status", "--porcelain", "--", "."])) {
-    throw new Error("The accepted memory has local changes. Commit or set aside those changes before apply.");
-  }
-  const result = mergeMaster(manifest.memoryRoot, manifest.id);
-  if (result.status === "conflict") return "conflict";
-  git(manifest.memoryRoot, ["merge", "--ff-only", result.commit]);
-  return "applied";
 }
 
 export function latestJobDir(home) {
@@ -404,7 +393,7 @@ export async function startCheck(config, args, input) {
       ...(all ? ["This check includes all projects. It can use more model tokens than a selected-file check."] : []),
       `${sources.sessions.length} retained source session(s), possibly from several projects, and candidate memory will go to orchestrator model ${model} (${orchestratorThinking} reasoning).`,
       "Only selected files can change. New sessions and pending notes will not be processed.",
-      "Review the branch before you apply it. Missing sources do not prove that memory is wrong.",
+      "Successful checks automatically update accepted memory. Missing sources do not prove that memory is wrong.",
       ...sources.warnings,
     ].join("\n"),
   );
@@ -420,6 +409,7 @@ export async function startCheck(config, args, input) {
     atomicJson(join(jobDir, "sources.json"), sources);
     const manifest = {
       version: 2,
+      dataDir: home,
       id,
       cwd: input.cwd,
       createdAt: new Date().toISOString(),
@@ -509,6 +499,8 @@ export async function startDream(config, args, input) {
       `Findings, source messages from selected sessions and notes, and candidate memory will go to orchestrator model ${orchestratorModel} (${orchestratorThinking} reasoning).`,
       `Memory folder: ${root}`,
       `Up to ${DEFAULT_CONCURRENCY} worker(s) will run at once.`,
+      "On success, Dream automatically updates accepted memory, marks these sessions as processed, and removes these notes from the inbox. No separate apply approval is required.",
+      "A worker will resolve memory conflicts if another batch changes master.",
       ...notices,
     ].join("\n"),
   );
@@ -561,6 +553,7 @@ export async function startDream(config, args, input) {
     const concurrency = Math.max(1, Math.min(DEFAULT_CONCURRENCY, transcripts.length));
     const manifest = {
       version: 2,
+      dataDir: home,
       id,
       cwd: input.cwd,
       createdAt: new Date().toISOString(),
@@ -602,7 +595,7 @@ function launchRunner(jobDir, input, mode = "start") {
     ...state,
     status: "queued",
     runnerPid: undefined,
-    ...(mode === "merge" ? { phase: "merge" } : {}),
+    ...(state.status === "ready" ? { phase: "apply" } : {}),
     runningSessionIds: [],
     error: undefined,
     updatedAt: new Date().toISOString(),
@@ -630,15 +623,13 @@ function launchRunner(jobDir, input, mode = "start") {
   child.unref();
   notify(
     input,
-    mode === "merge"
-      ? `master moved. A worker resolves the merge for job ${state.id}. Review with /dream-review and apply with /dream-apply when it is ready.`
-      : `Pi Dream job ${state.id} ${resume ? "resumed" : "started"}. Use /dream-status ${state.id}.`,
+    `Pi Dream job ${state.id} ${resume ? "resumed" : "started"}. Use /dream-status ${state.id}.`,
   );
 }
 
 function assertResumable(home, jobDir, ownsRunnerLock = false) {
   const state = readJob(jobDir, "state.json");
-  if (!["failed", "queued", "running"].includes(state.status)) {
+  if (!["failed", "queued", "running", "ready"].includes(state.status)) {
     throw new Error(`The job is ${state.status} and cannot resume.`);
   }
   if (!ownsRunnerLock && existsSync(join(jobDir, ".runner-lock"))) {
@@ -653,10 +644,14 @@ function assertResumable(home, jobDir, ownsRunnerLock = false) {
     }
   }
   const manifest = readJob(jobDir, "manifest.json");
-  if (manifest.version !== 2) throw new Error("Only version 2 jobs support resume.");
+  const acceptanceOnly = state.status === "ready" ||
+    (state.publishedCommit && ["apply", "merge"].includes(state.phase));
+  if (manifest.version !== 2 && !acceptanceOnly) throw new Error("Only version 2 jobs support resume.");
   const sessions = new Set(manifest.sessionIds);
   const processed = loadProcessedSessions(join(home, "state.json"));
-  if (processed.some((id) => sessions.has(id))) {
+  const ownCommitAccepted = acceptanceOnly && state.acceptedBase && state.publishedCommit &&
+    isAncestor(manifest.memoryRoot, state.publishedCommit, "refs/heads/master");
+  if (!ownCommitAccepted && processed.some((id) => sessions.has(id))) {
     throw new Error("This job contains sessions that another job already accepted.");
   }
   for (const otherDir of jobDirectories(home)) {
@@ -682,16 +677,24 @@ export async function resumeDream(config, args, input) {
     assertResumable(home, dir);
   });
   const manifest = readJob(dir, "manifest.json");
+  const state = readJob(dir, "state.json");
+  const acceptanceOnly = state.status === "ready" || ["apply", "merge"].includes(state.phase);
   const approved = await input.confirm(
     "Resume Pi Dream?",
     [
       `Resume job ${manifest.id} with worker model ${manifest.model}?`,
-      `Findings, retained source messages, and candidate memory will go to orchestrator model ${manifest.orchestratorModel ?? manifest.model} (${manifest.orchestratorThinking ?? "high"} reasoning).`,
-      "The runner will keep valid completed sessions and send unfinished transcripts to the worker provider again.",
-      manifest.reviewPaths?.length
-        ? "The runner will validate and reuse saved review work in a separate candidate. Invalid saved work stops resume."
-        : "Failed consolidation will restart from a separate candidate.",
-      "Accepted memory will not change. Each consolidation attempt has a one-hour limit.",
+      ...(acceptanceOnly ? [
+        "The completed proposal will be accepted without repeating extraction or consolidation.",
+        `Only unresolved conflicts need worker model ${manifest.model}, with retained source messages and candidate memory.`,
+      ] : [
+        `Findings, retained source messages, and candidate memory will go to orchestrator model ${manifest.orchestratorModel ?? manifest.model} (${manifest.orchestratorThinking ?? "high"} reasoning).`,
+        "The runner will keep valid completed sessions and send unfinished transcripts to the worker provider again.",
+        manifest.reviewPaths?.length
+          ? "The runner will validate and reuse saved review work in a separate candidate. Invalid saved work stops resume."
+          : "Failed consolidation will restart from a separate candidate.",
+      ]),
+      "On success, Dream automatically updates accepted memory, marks the job sessions as processed, and removes its notes from the inbox. No separate apply approval is required.",
+      "A worker will resolve memory conflicts if needed. Each consolidation attempt has a one-hour limit.",
     ].join("\n"),
   );
   if (!approved) return;
@@ -701,6 +704,7 @@ export async function resumeDream(config, args, input) {
       join(dir, ".runner-lock"),
       () => {
         assertResumable(home, dir, true);
+        if (readJob(dir, "state.json").status === "ready") ensureReviewBranch(dir);
         launchRunner(dir, input, "resume");
       },
       0,
@@ -711,16 +715,22 @@ export async function resumeDream(config, args, input) {
 function reviewJob(jobDir, input) {
   const manifest = readJob(jobDir, "manifest.json");
   let state = readJob(jobDir, "state.json");
-  if (state.status !== "ready") {
+  if (!["ready", "applied"].includes(state.status)) {
     notify(input, `The latest job is ${state.status}.`, "warning");
     return;
   }
-  state = ensureReviewBranch(jobDir);
-  // Three dots compare the branch with its merge base, so a merged master shows no noise.
-  const range = `refs/heads/master...${state.publishedCommit}`;
+  const applied = state.status === "applied";
+  if (!applied) state = ensureReviewBranch(jobDir);
+  // An accepted job has no branch. Compare the retained acceptance range,
+  // including user correction commits on older ready branches.
+  const parents = applied ? git(manifest.memoryRoot, ["show", "-s", "--format=%P", state.publishedCommit]).split(" ") : [];
+  const acceptedBase = state.acceptedBase ?? (parents.length > 1 ? parents[0] : manifest.base?.baseCommit ?? parents[0]);
+  const range = applied
+    ? `${acceptedBase}..${state.publishedCommit}`
+    : `refs/heads/master...${state.publishedCommit}`;
   const stat = git(manifest.memoryRoot, ["diff", "--stat", range]);
   const diff = git(manifest.memoryRoot, ["diff", range, "--"]);
-  const log = git(manifest.memoryRoot, ["log", "--oneline", `refs/heads/master..${state.publishedCommit}`]);
+  const log = git(manifest.memoryRoot, ["log", "--oneline", applied ? range : `refs/heads/master..${state.publishedCommit}`]);
   const writesPath = join(jobDir, "writes.jsonl");
   const writes = existsSync(writesPath)
     ? readFileSync(writesPath, "utf8")
@@ -773,21 +783,7 @@ function reviewJob(jobDir, input) {
     "",
   ].join("\n");
   writeFileSync(reviewPath, review, "utf8");
-  notify(input, `Review branch: ${state.branch}\nRepository: ${manifest.memoryRoot}\nReview file: ${reviewPath}`);
-}
-
-// Read-only. An empty batch still marks its sessions as processed, so the confirmation shows the file count.
-function applySummary(jobDir) {
-  try {
-    const manifest = readJob(jobDir, "manifest.json");
-    const names = git(manifest.memoryRoot, ["diff", "--name-only", `refs/heads/master...${reviewRef(manifest.id)}`]);
-    if (names) return [`This job changes ${names.split("\n").length} memory file(s).`];
-    return [
-      `This job changes no memory file. Apply still marks ${manifest.sessionIds.length} session(s) as processed and deletes ${manifest.noteIds?.length ?? 0} note(s) from the inbox.`,
-    ];
-  } catch {
-    return [];
-  }
+  notify(input, `${applied ? `Accepted commit: ${state.publishedCommit}` : `Review branch: ${state.branch}`}\nRepository: ${manifest.memoryRoot}\nReview file: ${reviewPath}`);
 }
 
 export function jobProgress(jobDir, state) {
@@ -812,7 +808,7 @@ export async function statusDream(config, args, input) {
     if (id && !dirs.length) return notify(input, "No Pi Dream job exists.");
     const rows = dirs.map((dir) => {
       const state = readJob(dir, "state.json");
-      return `${state.id}: ${state.status}${state.status === "running" && state.phase ? ` ${state.phase}` : ""} (${jobProgress(dir, state)})${state.branch ? ` ${state.branch}` : ""}${state.runningSessionIds?.length ? `\nRunning ${state.runningSessionIds.length}: ${state.runningSessionIds.join(", ")}` : ""}${state.error ? `\n${state.error}` : ""}`;
+      return `${state.id}: ${state.status}${state.status === "running" && state.phase ? ` ${state.phase}` : ""} (${jobProgress(dir, state)})${state.branch ? ` ${state.branch}` : ""}${state.runningSessionIds?.length ? `\nRunning ${state.runningSessionIds.length}: ${state.runningSessionIds.join(", ")}` : ""}${state.error ? `\n${state.error}` : ""}${state.cleanupWarning ? `\n${state.cleanupWarning}` : ""}`;
     });
     const coverage = sessions ? projectCoverage(home, input.cwd, sessions) : undefined;
     const notes = sessions
@@ -830,45 +826,6 @@ export async function reviewDream(config, args, input) {
     const dir = selectJob(home, args);
     if (!dir) return notify(input, "No Pi Dream job exists.");
     reviewJob(dir, input);
-  });
-}
-
-/** @param {import("./context.mjs").DreamConfig} config @param {string} args @param {OperationInput} input */
-export async function applyDream(config, args, input) {
-  const home = config.dataDir;
-
-  const dir = selectJob(home, args);
-  if (!dir) return notify(input, "No Pi Dream job exists.");
-  if (
-    !input.confirm ||
-    !(await input.confirm(
-      "Apply Pi Dream?",
-      [`Apply job ${basename(dir)} to accepted memory?`, ...applySummary(dir)].join("\n"),
-    ))
-  )
-    return;
-  await withLock(join(home, ".state-lock"), () => {
-    reconcileJobs(home);
-    const state = readJob(dir, "state.json");
-    if (state.status !== "ready") return notify(input, `The job is ${state.status}.`, "warning");
-    ensureReviewBranch(dir);
-    const manifest = readJob(dir, "manifest.json");
-    if (applyReviewBranch(manifest) === "conflict") {
-      launchRunner(dir, input, "merge");
-      return;
-    }
-    const acceptedCommit = git(manifest.memoryRoot, ["rev-parse", "HEAD"]);
-    reconcileJobs(home);
-    try {
-      git(manifest.memoryRoot, ["update-ref", "-d", reviewRef(manifest.id), acceptedCommit]);
-    } catch {
-      return notify(
-        input,
-        `Applied Pi Dream job ${manifest.id}, but the review branch could not be deleted.`,
-        "warning",
-      );
-    }
-    notify(input, `Applied Pi Dream job ${manifest.id}.`);
   });
 }
 

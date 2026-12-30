@@ -260,6 +260,70 @@ export function mergeMaster(root, id) {
   return { status: "conflict", tree, conflicts, master, tip };
 }
 
+function assertSelectedChanges(manifest, range) {
+  if (!manifest.reviewPaths) return;
+  const paths = git(manifest.memoryRoot, ["diff", "--relative", "--no-renames", "--name-only", "-z",
+    range, "--", "."]).split("\0").filter(Boolean);
+  for (const path of paths) {
+    if (!manifest.reviewPaths.includes(path)) {
+      throw new Error(`The targeted check changed an unselected file: ${path}`);
+    }
+  }
+}
+
+// The caller holds the shared state lock. No model work runs in this section.
+export function applyReviewBranch(manifest, beforeFastForward) {
+  assertMaster(manifest.memoryRoot);
+  if (git(manifest.memoryRoot, ["status", "--porcelain", "--", "."])) {
+    throw new Error("The accepted memory has local changes. Commit or set aside those changes before resuming Dream.");
+  }
+  assertSelectedChanges(manifest, `refs/heads/master...${reviewRef(manifest.id)}`);
+  const result = mergeMaster(manifest.memoryRoot, manifest.id);
+  if (result.status === "conflict") return "conflict";
+  // A clean Git rename merge can transfer a selected edit to an unselected path.
+  assertSelectedChanges(manifest, `refs/heads/master..${result.commit}`);
+  beforeFastForward?.(result.commit);
+  git(manifest.memoryRoot, ["merge", "--ff-only", result.commit]);
+  return "applied";
+}
+
+// A published commit is retained even after its temporary branch is deleted.
+export function acceptJob(manifest, home) {
+  const statePath = join(manifest.jobDir, "state.json");
+  const state = readJson(statePath);
+  if (state.status === "applied") return { status: "applied" };
+  if (!state.publishedCommit) throw new Error("Only a validated, published Dream result can be accepted.");
+  let commit;
+  if (state.acceptedBase && isAncestor(manifest.memoryRoot, state.publishedCommit, "refs/heads/master")) {
+    // The checkout already succeeded. Finish bookkeeping against that exact commit,
+    // not a new merge containing batches accepted since the interruption.
+    commit = state.publishedCommit;
+  } else {
+    publishJob(manifest);
+    const master = git(manifest.memoryRoot, ["rev-parse", "refs/heads/master"]);
+    const result = applyReviewBranch(manifest, (tip) => {
+      // A clean concurrent merge creates a new commit. Save its exact identity
+      // before changing HEAD, so interruption cannot misattribute the proposal.
+      writeJson(statePath, { ...readJson(statePath), acceptedBase: master, publishedCommit: tip });
+      commit = tip;
+    });
+    if (result === "conflict") return { status: "conflict" };
+  }
+  writeJson(statePath, { ...readJson(statePath), status: "ready", publishedCommit: commit });
+  reconcileJobs(home);
+  if (readJson(statePath).status !== "applied") {
+    throw new Error("The accepted Dream commit could not be recorded. Resume the job to finish acceptance.");
+  }
+  try {
+    git(manifest.memoryRoot, ["update-ref", "-d", reviewRef(manifest.id), commit]);
+  } catch {
+    const warning = "Accepted memory is valid, but the temporary Dream branch could not be deleted.";
+    writeJson(statePath, { ...readJson(statePath), cleanupWarning: warning });
+    return { status: "applied", warning };
+  }
+  return { status: "applied" };
+}
+
 export function jobDirectories(home) {
   const root = join(home, "jobs");
   if (!existsSync(root)) return [];

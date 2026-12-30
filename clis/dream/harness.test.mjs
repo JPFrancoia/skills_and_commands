@@ -274,7 +274,7 @@ test("the hook text stays below the harness limit", () => {
   assert.match(text, /more note\(s\) are not listed/);
 });
 
-test("a batch from Claude Code needs --yes, then runs through review and apply", { skip: spawnSync("which", ["pi"]).status !== 0 }, async () => {
+test("a batch from Claude Code needs --yes, then applies automatically and remains reviewable", { skip: spawnSync("which", ["pi"]).status !== 0 }, async () => {
   for (const name of readdirSync(join(home, "inbox"))) rmSync(join(home, "inbox", name));
   rmSync(memory, { recursive: true });
   // This worker stands in for Pi. It succeeds without findings and calls no model.
@@ -294,12 +294,12 @@ console.log(JSON.stringify({ type: "agent_end", messages: [{ role: "assistant", 
   assert.match(started.stdout, /started\. Use dream status/);
   const [id] = readdirSync(join(home, "jobs"));
   const state = () => JSON.parse(readFileSync(join(home, "jobs", id, "state.json"), "utf8"));
-  for (let i = 0; i < 200 && ["queued", "running"].includes(state().status); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(state().status, "ready", state().error);
+  for (let i = 0; i < 200 && ["queued", "running", "ready"].includes(state().status); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(state().status, "applied", state().error);
   assert.match(readFileSync(join(home, "jobs", id, "transcripts", "c1.md"), "utf8"), /Use short replies/);
   assert.match(dream("review").stdout, /Review file: .*diff\.md/);
-  assert.match(dream("apply").stdout, /Nothing changed/);
-  assert.equal(state().status, "ready");
-  assert.match(dream("apply", "--yes").stdout, /Applied/);
+  assert.equal(execFileSync("git", ["-C", memory, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), state().publishedCommit);
+  assert.equal(spawnSync("git", ["-C", memory, "rev-parse", "--verify", `refs/heads/dream/${id}`]).status, 128);
+  assert.equal(dream("apply", "--yes").status, 2);
   assert.match(dream("status").stdout, /1 accepted, 0 reserved, 0 available/);
 });

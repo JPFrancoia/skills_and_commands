@@ -24,7 +24,7 @@ try {
     registerCommand: (name, command) => commands.set(name, command),
     registerTool: (tool) => tools.set(tool.name, tool),
   } as unknown as ExtensionAPI, () => resolveConfig(values, temp));
-  assert.deepEqual([...commands.keys()].sort(), ["dream", "dream-apply", "dream-check", "dream-discard", "dream-resume", "dream-review", "dream-status"]);
+  assert.deepEqual([...commands.keys()].sort(), ["dream", "dream-check", "dream-discard", "dream-resume", "dream-review", "dream-status"]);
   assert.deepEqual([...tools.keys()], ["dream_note"]);
   assert.ok(events.has("before_agent_start"));
   const notices: Array<[string, string]> = [];

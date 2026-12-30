@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { withLock, readJson, writeJson } from "./store.mjs";
-import { createSourceLoader, loadSources, readSource, searchSources, sourceBatch, SOURCE_PAGE_LIMIT, SOURCE_BATCH_LIMIT } from "./sources.mjs";
+import { createSourceLoader, loadSources, readSource, searchSources, listSourceEntries, sourceBatch, SOURCE_PAGE_LIMIT, SOURCE_BATCH_LIMIT } from "./sources.mjs";
 import { REVIEW_OUTCOMES, recordSearch, recordSourceRead, recordOutcomes, closeSearches, reviewProgress, reviewResponse, finishReview, reviewContinuation } from "./review.mjs";
 import { listMarkdown } from "./context.mjs";
 import { FINDING_KINDS, SUBJECT_LIMIT, STATEMENT_LIMIT, appendFinding, applyMemoryEdit, readFindings, resolveMemoryPath, cleanRelativePath } from "./worker-core.mjs";
@@ -111,6 +111,10 @@ async function updateReview<T>(action: (review: any) => T): Promise<T | undefine
 const sourceSearchFields = {
   query: Type.String({ minLength: 1, maxLength: 200 }),
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
+  offset: Type.Optional(Type.Integer({ minimum: 0 })),
+};
+const sourceListFields = {
+  sessionId: Type.String({ minLength: 1 }),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
 };
 const sourceReadFields = {
@@ -236,6 +240,17 @@ export default function workerExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
+    name: "dream_source_list",
+    label: "List dream source entries",
+    description: "List up to 100 source entries in transcript order with IDs, roles, timestamps, lengths, and 80-code-point previews. Pass nextOffset as offset until it is null to discover every entry. Previews are not complete evidence; read relevant entries with source read tools.",
+    parameters: Type.Object(sourceListFields),
+    async execute(_id, input) {
+      const result = listSourceEntries(workerSources(), input);
+      return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+    },
+  });
+
+  pi.registerTool({
     name: "dream_source_read",
     label: "Read dream source",
     description: "Read one redacted source entry, up to 8000 characters. Use nextOffset for more text and adjacent entry IDs for context.",
@@ -250,10 +265,11 @@ export default function workerExtension(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "dream_source_batch",
     label: "Read dream evidence in batches",
-    description: "Run up to eight independent source searches or reads. Results keep input indices. Total source text and excerpts are limited to 16000 characters. Retry only failed or deferred requests. Successful requests retain the same pagination and evidence records as single calls.",
+    description: "Run up to eight independent source searches, reads, or entry listings. Results keep input indices. Total source text, excerpts, and previews are limited to 16000 characters. Retry only failed or deferred requests. Successful requests retain the same pagination and evidence records as single calls.",
     parameters: Type.Object({ requests: Type.Array(Type.Union([
       Type.Object({ action: Type.Literal("search"), ...sourceSearchFields }),
       Type.Object({ action: Type.Literal("read"), ...sourceReadFields }),
+      Type.Object({ action: Type.Literal("list"), ...sourceListFields }),
     ]), { minItems: 1, maxItems: SOURCE_BATCH_LIMIT }) }),
     async execute(_id, input) {
       const results = sourceBatch(workerSources(), input.requests);
@@ -262,7 +278,7 @@ export default function workerExtension(pi: ExtensionAPI): void {
           if (!item.result) continue;
           const request = input.requests[item.index];
           if (request.action === "search") item.result.searchId = recordSearch(review, request, item.result);
-          else recordSourceRead(review, item.result);
+          else if (request.action === "read") recordSourceRead(review, item.result);
         }
       });
       return { content: [{ type: "text", text: JSON.stringify(results) }], details: results };
